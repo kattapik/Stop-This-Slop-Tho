@@ -5,58 +5,41 @@
 <h1 align="center">STST — Static Triage &amp; Slop Terminator</h1>
 
 <p align="center">
-  <strong>Keep your codebase consistent as it grows.</strong><br>
-  One Rust CLI for people and coding agents. Native lint runs without Node.js.
+  <strong>Catch unsafe types, broken module boundaries, and weakened tests early.</strong><br>
+  A Rust CLI for local code quality checks. People and coding agents use the same rules.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#staged-checks">Staged checks</a> ·
   <a href="#rules">Rules</a> ·
-  <a href="#ci-reports">CI reports</a> ·
+  <a href="#local-workflows">Local workflows</a> ·
+  <a href="#json-reports">JSON reports</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
 ---
 
-Start with the [TOML walkthrough](docs/configuration.md) or try
-`stst explain src/legacy/cart.service.ts --config examples/stst.toml`
-to see which rule applies and where it comes from.
+STST turns recurring code review comments into checks you can run while
+you work. For example, a team can require a shared pagination helper and
+show contributors exactly where to import it. Each finding explains what
+went wrong and suggests a fix.
 
-Give people and coding agents the same [project rules](docs/team-policy.md).
-Keep Oxlint or ESLint for general linting. Use STST to protect module
-boundaries, require a DTO pattern and point contributors to shared utilities.
-Try the [example policy](examples/team.toml) before editing a service.
+With STST on your PATH, try the TypeScript example in this repository.
+Built-in lint runs without Node.js, a configuration file, or a CI service.
+
+```sh
+stst lint examples/mode.ts
+```
+
+Use STST alongside ESLint or Oxlint for [team-specific rules](docs/team-policy.md).
+Start with the [TOML walkthrough](docs/configuration.md) or inspect the
+[example policy](examples/team.toml) before editing a service.
 
 ```sh
 stst context src/orders.service.ts --config examples/team.toml --json
+stst explain src/legacy/cart.service.ts --config examples/stst.toml
 ```
-
-Run `stst verify --base HEAD --json` to [check tests, TypeScript contracts and policy](docs/integrity.md)
-before running the plan. Fix the findings in the same task, then repeat the command.
-For a new repository without a base commit, run `stst verify --json` in a trusted workspace with a [verification plan](docs/verification.md).
-STST records which commands ran, which inputs they checked and whether those
-inputs changed. Your project installs and upgrades its own tools. See the
-[verification contract](docs/verification.md) for the limits of local evidence.
-
-Use [mutation testing](docs/mutation.md) to check whether a passing test
-suite can catch a boundary bug. Run it separately on selected logic with
-`stst mutate shipping --base HEAD --json` after configuring the check.
-
-STST reads staged files directly from Git. If you stage `type T = any` and
-then change it to `type T = unknown` in your editor, STST still flags the
-`any` that would land in the commit.
-
-Read [STST for coding agents](docs/agent-workflow.md) for the proposed
-merge policy, code readability rules, and strategy for shorter test runs.
-
-| Command | What it checks |
-| --- | --- |
-| `stst lint <path>...` | Files and directories on disk |
-| `stst check --staged` | Changed sources in the Git index, including the first commit |
-
-Both commands accept `--config <policy.toml>` and `--json`. STST uses Oxc to
-parse each file once. Built-in and TOML rules share one pass over the nodes.
 
 ## Installation
 
@@ -96,7 +79,7 @@ With Rust and Cargo installed, run these commands from the repository root.
 
 ```sh
 cargo build --release --locked
-cargo run --release --locked -- lint examples
+cargo run --release --locked -- lint examples/mode.ts
 ```
 
 ```text
@@ -110,7 +93,7 @@ forbidden_literals = ["legacy"]
 ```
 
 ```sh
-cargo run --release --locked -- lint examples --config examples/policy.toml
+cargo run --release --locked -- lint examples/mode.ts --config examples/policy.toml
 ```
 
 **Expect exit code 1.** The `forbidden-literal` finding points to
@@ -126,7 +109,9 @@ on Windows. Add the release directory to your `PATH` to use the short form.
 
 ## Staged checks
 
-Run this from the Git repository you want to check before committing.
+STST checks what you staged. If you stage `type T = any` and then change
+it to `type T = unknown` in your editor, STST still flags the staged `any`.
+Run this from the repository root before committing.
 
 ```sh
 stst check --staged
@@ -173,16 +158,31 @@ The first three rules default to error. Set their levels in the policy. The last
 Literal matching compares the entire decoded string, including import paths
 and quoted property keys. Template literals are outside this rule.
 
-Lint checks syntax and ignores ESLint disable comments. It does not load
-ESLint plugins. Use [type checking and suppression budgets](docs/typescript.md)
-for project-wide compiler diagnostics and per-package limits.
+STST uses Oxc to parse each file once. Built-in and TOML rules share one
+pass over the syntax tree. Lint ignores ESLint disable comments and does
+not load ESLint plugins. Both `lint` and `check --staged` accept `--config` and
+`--json`.
 
-```sh
-stst typecheck --project tsconfig.json
-stst baseline --staged
-```
+## Local workflows
 
-## CI reports
+| Goal | Command | What you need |
+| --- | --- | --- |
+| Check types across a project | `stst typecheck --project tsconfig.json` | [tsgo or tsc](docs/typescript.md#choose-a-compiler) |
+| Check staged types and reuse previous work | `stst typecheck --staged` | A compiler and the [Git index](docs/typescript.md#persistent-staged-cache) |
+| Keep existing violations from growing | `stst baseline --staged` | [Per-package limits](docs/typescript.md#ratchet-existing-violations) in the staged `stst.toml` |
+| Find removed tests, new suppressions, and changed contracts | `stst integrity --staged --base HEAD` | A [base commit](docs/integrity.md) to compare against |
+| Run checks for a change and its consumers | `stst verify --changed packages/api/src/a.ts` | A [local plan](docs/verification.md) with package inputs |
+| See whether tests catch a boundary bug | `stst mutate shipping --base HEAD` | A [mutation check](docs/mutation.md) named `shipping` |
+
+For a small edit, pass every changed path to `verify` with a separate
+`--changed` flag. The [package graph](docs/typescript.md#automatic-package-graph)
+includes dependent projects. Run `stst verify` for the full plan.
+Review the plan before running it because it can execute local commands.
+
+See [STST for coding agents](docs/agent-workflow.md) for guidance on
+readability, review, and choosing tests.
+
+## JSON reports
 
 ```sh
 stst check --staged --json
@@ -205,6 +205,12 @@ a clean run both exit successfully. An empty selection produces this report.
 Version 1 counts successfully checked files in `checked`. Each finding includes
 a path, rule ID, reason and suggested fix. Lines and UTF-16 columns start at
 one. A parse error preserves findings from other files.
+
+## Optional CI integration
+
+If your team uses GitHub Actions, add an optional `[ci]` section to
+[compare local commands with a workflow job](docs/verification.md#match-a-github-actions-job).
+Leave it out to run the local plan independently.
 
 ## Contributing
 

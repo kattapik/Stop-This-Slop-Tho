@@ -1,8 +1,13 @@
 # STST project constitution
 
-STST is an open-source project for running strict CI checks locally. The goal is
-to catch mistakes before a push, keep small commits fast, and reduce the cleanup
-left to reviewers. The same standards apply to people and coding agents.
+STST is an open-source Rust CLI that helps people and coding agents keep
+code easy to understand, change, and review. Turn recurring review problems
+into local checks with concrete fixes. Focus on mistakes such as unsafe
+types, broken module boundaries, and new exceptions to team rules.
+
+Keep feedback fast on small edits and reliable on large codebases. Make
+the core workflow usable from a terminal without a CI configuration.
+Treat Git hooks, hosted runners, and CI parity as optional integrations.
 
 Keep shared instructions here. `CLAUDE.md` imports this file. See `README.md`
 for the current Rust CLI and verification commands. Check what the repository
@@ -74,7 +79,7 @@ rule gives no credit toward this limit.
 4. Report what changed, what passed, what failed, and anything you could not
    verify. State the scope of partial checks so reviewers know what remains.
 
-## Repository checks
+## Checks for this repository
 
 | Rule | Enforcement |
 | --- | --- |
