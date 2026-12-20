@@ -548,3 +548,26 @@ fn terminal_explains_rules_imports_and_repairs() {
         "{pass}"
     );
 }
+
+#[test]
+fn utility_policy_checks_instance_repository_calls() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::write(
+        root.join("policy.toml"),
+        POLICY.replace("findMany$", r"^this\.repo\.findMany$"),
+    )
+    .unwrap();
+    let file = root.join("service.ts");
+    for (options, code) in [
+        ("skip:0,take:10", 1),
+        ("...paginate(p,n)", 0),
+        ("where:filter", 0),
+    ] {
+        fs::write(&file,format!("import {{paginate}} from './page';class Service {{list(){{return this.repo.findMany({{{options}}})}}}}")).unwrap();
+        let result = cli(root, &["verify"], code);
+        if code == 1 {
+            assert_eq!(result["findings"][0]["rule"], "reuse/page");
+        }
+    }
+}

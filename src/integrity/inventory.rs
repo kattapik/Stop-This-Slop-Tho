@@ -18,6 +18,7 @@ struct Inventory {
 pub(crate) fn member_path(e: &Expression) -> Option<String> {
     match e.without_parentheses() {
         Expression::Identifier(id) => Some(id.name.to_string()),
+        Expression::ThisExpression(_) => Some("this".to_owned()),
         Expression::CallExpression(call) => member_path(&call.callee),
         e => {
             let m = e.as_member_expression()?;
