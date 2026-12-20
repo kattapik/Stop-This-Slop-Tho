@@ -1,4 +1,5 @@
 use crate::{Finding, Policy, Report, lint, rules::patterns};
+use oxc_span::GetSpan;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,7 +11,7 @@ use std::{
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     hash: String,
-    edges: Vec<String>,
+    edges: Vec<Edge>,
     findings: Vec<Finding>,
 }
 type Index = BTreeMap<String, Entry>;
@@ -34,7 +35,7 @@ fn affected(index: &Index, changed: &[String]) -> BTreeSet<String> {
     }
     let mut reverse: BTreeMap<String, Vec<&String>> = BTreeMap::new();
     for (path, item) in index {
-        for edge in &item.edges {
+        for Edge { target: edge, .. } in &item.edges {
             let key = if crate::supported(Path::new(edge)) {
                 edge.rsplit_once('.').unwrap().0
             } else {
@@ -109,24 +110,7 @@ pub(crate) fn check(
             if let Some(hit) = old.get(path).filter(|e| e.hash == hash) {
                 return Ok((path.clone(), hit.clone(), true));
             }
-            lint::analyze(path, &source, |ctx| {
-                let edges = ctx
-                    .semantic
-                    .nodes()
-                    .iter()
-                    .filter_map(|n| patterns::dependency(n.kind()))
-                    .map(|s| patterns::module_path(ctx.path, s, &policy.aliases))
-                    .collect();
-                Ok((
-                    path.clone(),
-                    Entry {
-                        hash,
-                        edges,
-                        findings: lint::evaluate(ctx, path, policy)?,
-                    },
-                    false,
-                ))
-            })
+            analyze(path, &source, policy, hash).map(|entry| (path.clone(), entry, false))
         })
         .collect();
     let mut index = Index::new();
@@ -151,6 +135,9 @@ pub(crate) fn check(
         tmp.write_all(&bytes).map_err(io)?;
         tmp.persist(file).map_err(|e| e.to_string())?;
     }
+    if policy.cycles() {
+        cycles::check(&mut index, policy);
+    }
     let selected = affected(&index, changed);
     eprintln!(
         "STST indexed {} files, reused {hits}, selected {}",
@@ -163,4 +150,72 @@ pub(crate) fn check(
         }
     }
     Ok(crate::report(results))
+}
+
+mod cycles;
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Edge {
+    target: String,
+    line: usize,
+    column: usize,
+}
+
+fn analyze(path: &str, source: &str, policy: &Policy, hash: String) -> Result<Entry, String> {
+    lint::analyze(path, source, |ctx| {
+        let mut position = lint::Position::default();
+        let mut edges = Vec::new();
+        for node in ctx.semantic.nodes().iter() {
+            let Some(spec) = patterns::dependency(node.kind()) else {
+                continue;
+            };
+            if policy.cycles()
+                && !spec.starts_with("./")
+                && !spec.starts_with("../")
+                && !policy.aliases.keys().any(|prefix| spec.starts_with(prefix))
+            {
+                continue;
+            }
+            let (line, column) = if policy.cycles() {
+                position.advance(source, node.kind().span().start as usize)
+            } else {
+                (0, 0)
+            };
+            edges.push(Edge {
+                target: patterns::module_path(ctx.path, spec, &policy.aliases),
+                line,
+                column,
+            });
+        }
+        Ok(Entry {
+            hash,
+            edges,
+            findings: lint::evaluate(ctx, path, policy)?,
+        })
+    })
+}
+
+pub(crate) fn staged(files: &[crate::File], policy: &Policy) -> Report {
+    let rows: Vec<_> = files
+        .par_iter()
+        .map(|file| {
+            let source =
+                std::str::from_utf8(&file.bytes).map_err(|e| format!("{}: {e}", file.path))?;
+            analyze(&file.path, source, policy, String::new())
+                .map(|entry| (file.path.clone(), entry))
+        })
+        .collect();
+    let mut index = Index::new();
+    let mut results = vec![];
+    for row in rows {
+        match row {
+            Ok((path, entry)) => {
+                index.insert(path, entry);
+            }
+            Err(e) => results.push(Err(e)),
+        }
+    }
+    cycles::check(&mut index, policy);
+    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
+    crate::report(results)
 }

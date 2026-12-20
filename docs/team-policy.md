@@ -6,6 +6,8 @@ already follows and put them in a reviewed root `policy.toml`. The
 [team example](../examples/team.toml) combines several independent rules.
 Copy only those that fit your project.
 
+See [feature boundaries, reference examples and weak tests](configuration.md#protect-feature-boundaries) for the [quality policy](../examples/quality.toml).
+
 ## See the rules before editing
 
 Run from the repository root. Use the intended file path even for a new file.

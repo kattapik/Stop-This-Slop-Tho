@@ -85,6 +85,35 @@ pub(crate) fn analyze<T>(
     run(&ctx)
 }
 
+#[derive(Default)]
+pub(crate) struct Position {
+    offset: usize,
+    line: usize,
+    column: usize,
+    previous_was_cr: bool,
+}
+impl Position {
+    pub(crate) fn advance(&mut self, source: &str, end: usize) -> (usize, usize) {
+        if end < self.offset {
+            *self = Self::default();
+        }
+        for character in source[self.offset..end].chars() {
+            match character {
+                '\n' if self.previous_was_cr => {}
+                '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
+                    self.line += 1;
+                    self.column = 0;
+                }
+                _ => self.column += character.len_utf16(),
+            }
+            self.previous_was_cr = character == '\r';
+        }
+        self.offset = end;
+
+        (self.line + 1, self.column + 1)
+    }
+}
+
 pub(crate) fn render(
     path: &str,
     source: &str,
@@ -103,23 +132,11 @@ pub(crate) fn render(
         }
     }
     matches.sort_by(|a, b| (a.offset, &a.rule).cmp(&(b.offset, &b.rule)));
-    let (mut offset, mut line, mut column) = (0, 1, 1);
-    let mut previous_was_cr = false;
+    let mut position = Position::default();
     let findings = matches
         .into_iter()
         .map(|m| {
-            for character in source[offset..m.offset].chars() {
-                match character {
-                    '\n' if previous_was_cr => {}
-                    '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
-                        line += 1;
-                        column = 1;
-                    }
-                    _ => column += character.len_utf16(),
-                }
-                previous_was_cr = character == '\r';
-            }
-            offset = m.offset;
+            let (line, column) = position.advance(source, m.offset);
             Finding {
                 severity: None,
                 rule: m.rule,

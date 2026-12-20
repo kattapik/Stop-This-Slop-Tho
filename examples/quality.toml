@@ -1,0 +1,23 @@
+[aliases]
+"@/" = "src/"
+
+[[reference]]
+scope = "src/features/**/*.test.ts"
+example = "src/features/catalog/price.test.ts"
+description = "Import through the public feature path. Assert the exact result from the real implementation."
+
+[[rule]]
+id = "architecture/public-entry"
+kind = "public-entrypoint"
+from = "src/features"
+severity = "error"
+
+[[rule]]
+id = "test/self-assertion"
+kind = "self-assertion"
+severity = "warn"
+
+[[rule]]
+id = "test/mock-subject"
+kind = "mock-subject"
+severity = "warn"

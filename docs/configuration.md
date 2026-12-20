@@ -142,6 +142,85 @@ module. A scope such as `src/features/*` applies across matching features.
 It does not isolate one feature from another. Only direct imports between
 declared layers are checked. Other packages require explicit rules.
 
+## Protect feature boundaries
+
+Start with [quality.toml](../examples/quality.toml). Replace `src/features`
+with the directory whose immediate children represent features. The rule
+works independently of layer names. Choose one policy for a given caller.
+
+| Import from `src/features/orders/list.ts` | `public-entrypoint` | `isolate-features` |
+| --- | --- | --- |
+| `./internal/query` | Allow | Allow |
+| `../billing` or `../billing/index.ts` | Allow | Block |
+| `../billing/internal/query` | Block | Block |
+| `../../shared/http` | Allow | Allow |
+
+The public entry rule also protects private files from callers outside
+the tree. Isolation applies only between siblings. To keep all sibling
+features independent, replace the public entry rule with this one.
+
+```toml
+[[rule]]
+id = "architecture/independent"
+kind = "isolate-features"
+from = "src/features"
+severity = "error"
+```
+
+To detect circular dependencies, add this key to the root levels table.
+
+```toml
+[levels]
+"architecture/no-cycles" = "warn"
+```
+
+Run `stst lint src --config policy.toml` with all participating directories.
+A finding shows the import chain and points to the edge that closes it.
+Use `error` to block. The default is off. This level applies to the entire
+graph and cannot appear in a path override. A staged source edit with the
+rule enabled scans the full Git index, including unchanged sources. For a
+large project, consider a separate full lint check in CI.
+
+The graph follows relative paths and configured aliases within the input.
+It recognizes exact filenames, extensionless paths and directory indexes.
+Imports, re-exports and literal dynamic imports count, including type-only
+dependencies. Computed paths, CommonJS calls, package resolution and
+TypeScript extension remapping are outside this check.
+
+## Give an agent a working example
+
+```toml
+[[reference]]
+scope = "src/features/**/*.test.ts"
+example = "src/features/catalog/price.test.ts"
+description = "Import the public API and check the real return value."
+```
+
+Run `stst context src/features/orders/fee.test.ts --config examples/quality.toml --json`.
+Read the files named in `references` before editing. STST returns paths,
+descriptions and policy origins. The team maintains the example files.
+STST validates the path syntax without opening the file or enforcing its
+contents. The example never points to itself. The first matching example
+appears in lint fixes.
+
+## Flag weak tests
+
+The example enables two warnings for `.test.` and `.spec.` filenames and
+files under `test`, `tests` or `__tests__`. Both rules inspect direct
+`expect(value)` calls with `toBe`, `toEqual` or `toStrictEqual`.
+
+| Kind | Warning | Better check |
+| --- | --- | --- |
+| `self-assertion` | `expect(fee(10)).toBe(fee(10))` | `expect(fee(10)).toBe(15)` |
+| `mock-subject` | `const f = vi.fn(); expect(f()).toBe(15)` | Call the real subject with a mock dependency |
+
+The first rule compares expression syntax after formatting. Repeated calls
+can intentionally check stability. The second tracks local variables
+initialized with `vi.fn()` or `jest.fn()`, including chained setup.
+Interaction checks such as `expect(f).toHaveBeenCalled()` remain valid.
+These checks do not execute the test or determine whether it covers every case.
+
+
 ## Combine checks and rules
 
 The same root `stst.toml` can also hold `[checks.team]` and other

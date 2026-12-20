@@ -173,7 +173,7 @@ pub(super) fn matches(
             super::checks::violates(ctx.path, &module_path(ctx.path, spec, aliases), d)
         }),
         (Kind::SelfAssertion | Kind::MockSubject, AstKind::CallExpression(call)) => {
-            crate::integrity::is_test_file(ctx.path) && super::checks::weak(ctx, call, d.kind)
+            super::checks::weak(ctx, call, d.kind)
         }
         (Kind::ForbidImport, k) => dependency(k).is_some_and(|s| Some(s) == d.from.as_deref()),
         (Kind::Boundary, k) => {

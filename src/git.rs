@@ -175,7 +175,12 @@ pub fn staged(root: &Path, config: Option<&str>) -> Result<(Vec<File>, super::Po
         .map_err(|err| format!("could not run git diff: {err}"))?;
     let diff = checked(output, "diff --cached")?;
     let mut entries = entries(&diff)?;
-    if entries.iter().any(|(path, _)| sources.contains(*path)) {
+    if entries.iter().any(|(path, _)| sources.contains(*path))
+        || (policy.cycles()
+            && entries
+                .iter()
+                .any(|(path, _)| super::supported(Path::new(path))))
+    {
         return Ok((all_sources(root)?, policy));
     }
     entries.retain(|(path, _)| super::supported(Path::new(path)));

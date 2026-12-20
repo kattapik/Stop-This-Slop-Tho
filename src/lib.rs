@@ -85,6 +85,9 @@ fn collect(path: &Path, paths: &mut BTreeSet<String>) -> Result<(), String> {
 }
 
 pub fn check_paths(inputs: &[String], policy: &Policy) -> Result<Report, String> {
+    if policy.cycles() {
+        return index::check(inputs, policy, "", None, &[]);
+    }
     let paths = source_paths(inputs)?;
     run_paths(&paths, policy)
 }
@@ -141,6 +144,9 @@ fn staged_with_rules(
     let (files, mut policy) = git::staged(root, config)?;
     for &(name, check) in packs {
         policy.add_rule(name, check)?;
+    }
+    if policy.cycles() {
+        return Ok(index::staged(&files, &policy));
     }
     let read = |file: &File| {
         let source = std::str::from_utf8(&file.bytes).map_err(|e| format!("{}: {e}", file.path))?;

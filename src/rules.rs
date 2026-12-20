@@ -305,7 +305,10 @@ impl Policy {
     }
     fn scoped<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Rule> {
         self.custom.iter().filter(move |r| {
-            (r.include.is_empty() || r.include.is_match(path)) && !r.exclude.is_match(path)
+            (r.include.is_empty() || r.include.is_match(path))
+                && !r.exclude.is_match(path)
+                && (!matches!(r.definition.kind, Kind::SelfAssertion | Kind::MockSubject)
+                    || crate::integrity::is_test_file(path))
         })
     }
     fn effective(&self, id: &str, path: &str) -> (Level, Option<&Override>) {
@@ -441,6 +444,7 @@ impl Policy {
                     .flat_map(|(ids, _)| ids.iter().map(String::as_str)),
             )
             .collect();
+        seen.insert("architecture/no-cycles");
         for &id in ids {
             if !valid_id(id) || !seen.insert(id) {
                 return Err(format!("invalid, reserved or repeated rule id {id:?}"));
