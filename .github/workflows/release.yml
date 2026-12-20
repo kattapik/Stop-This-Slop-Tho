@@ -1,0 +1,197 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish or retry
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_release.py -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/release_wrapper.test.cjs
+
+  build:
+    needs: release-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, binary: stst.exe }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, binary: stst }
+          - { runner: macos-15, target: aarch64-apple-darwin, binary: stst }
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, binary: stst }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, binary: stst }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/release.py check "$env:RELEASE_TAG"
+        shell: pwsh
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: ./target/${{ matrix.target }}/release/${{ matrix.binary }} --help
+      - run: python scripts/release.py package ${{ matrix.target }} target/${{ matrix.target }}/release/${{ matrix.binary }} dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --generate-notes --draft
+          fi
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
+          mkdir existing
+          count=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')
+          if [ "$count" -gt 0 ]; then
+            gh release download "$RELEASE_TAG" --dir existing
+            cp existing/* dist/
+          fi
+          if [ "$draft" = false ]; then
+            for file in dist/stst-* existing/SHA256SUMS; do
+              test -f "existing/$(basename "$file")" || { echo "Published release is missing $(basename "$file")" >&2; exit 1; }
+            done
+          fi
+          python scripts/release.py prepare dist
+          if [ -f existing/SHA256SUMS ]; then cmp existing/SHA256SUMS dist/SHA256SUMS; fi
+          if [ "$draft" = true ]; then
+            for file in dist/*; do
+              if [ ! -f "existing/$(basename "$file")" ]; then gh release upload "$RELEASE_TAG" "$file"; fi
+            done
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+
+  npm:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist
+      - run: python scripts/release.py prepare dist
+      - name: Verify packaged CLI
+        working-directory: npm
+        run: |
+          npm pack
+          mkdir -p /tmp/stst-smoke
+          npm install --prefix /tmp/stst-smoke ./kattapik-stst-*.tgz
+          /tmp/stst-smoke/node_modules/.bin/stst --help
+      - name: Publish npm package
+        working-directory: npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "@kattapik/stst@$version" version >/dev/null 2>&1; then
+            echo "npm version $version already exists"
+          else
+            npm publish --access public
+          fi
+
+  homebrew:
+    needs: release
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist
+      - name: Generate and test formula
+        run: |
+          python scripts/release.py formula dist "$RUNNER_TEMP/stst.rb"
+          brew install --formula "$RUNNER_TEMP/stst.rb"
+          brew test stst
+      - name: Update Homebrew tap
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -n "$TAP_DEPLOY_KEY" || { echo 'Set HOMEBREW_TAP_SSH_KEY with write access to kattapik/homebrew-tap' >&2; exit 1; }
+          key="$RUNNER_TEMP/homebrew-tap-key"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s\n' "$TAP_DEPLOY_KEY" > "$key"
+          mkdir -p ~/.ssh
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git clone git@github.com:kattapik/homebrew-tap.git "$RUNNER_TEMP/homebrew-tap"
+          mkdir -p "$RUNNER_TEMP/homebrew-tap/Formula"
+          if [ -f "$RUNNER_TEMP/homebrew-tap/Formula/stst.rb" ]; then
+            ruby -e 'old = File.read(ARGV[0])[/^  version "([^"]+)"/, 1]; abort "Cannot read existing tap version" unless old; abort "Refusing to downgrade the tap" if Gem::Version.new(old) > Gem::Version.new(ARGV[1])' "$RUNNER_TEMP/homebrew-tap/Formula/stst.rb" "${RELEASE_TAG#v}"
+          fi
+          cp "$RUNNER_TEMP/stst.rb" "$RUNNER_TEMP/homebrew-tap/Formula/stst.rb"
+          cd "$RUNNER_TEMP/homebrew-tap"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/stst.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "Update stst to $RELEASE_TAG"
+            git push
+          fi

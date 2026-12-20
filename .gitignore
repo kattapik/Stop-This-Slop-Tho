@@ -1,4 +1,5 @@
 /target/
+/npm/platforms/
 /.stst-cache/
 /.audit/
 /benches/eslint/node_modules/

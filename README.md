@@ -58,7 +58,39 @@ merge policy, code readability rules, and strategy for shorter test runs.
 Both commands accept `--config <policy.toml>` and `--json`. STST uses Oxc to
 parse each file once. Built-in and TOML rules share one pass over the nodes.
 
+## Installation
+
+Prebuilt releases support Windows x64, macOS Intel and Apple Silicon, and
+Linux x64 and ARM64 (glibc). The npm package requires Node.js 18 or newer.
+These commands become available after the first release is published.
+
+```sh
+npm install --global @kattapik/stst
+stst --help
+```
+
+On macOS, you can instead install with Homebrew:
+
+```sh
+brew install kattapik/tap/stst
+stst --help
+```
+
+You can also download an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/kattapik/Stop-This-Slop-Tho/releases),
+check its SHA-256 hash against the corresponding entry in `SHA256SUMS`, and
+put the extracted binary on your `PATH`. On macOS or Linux, run
+`sha256sum -c SHA256SUMS --ignore-missing` in the directory containing the
+downloaded archive and checksum file (macOS users can use `shasum -a 256` to
+calculate the archive hash). On Windows, use `Get-FileHash <archive> -Algorithm SHA256`
+in PowerShell and compare the result with the checksum file.
+
+Remove an installation with `npm uninstall --global @kattapik/stst` or
+`brew uninstall stst`, as appropriate. See the [release guide](docs/releasing.md)
+for maintainer setup and publishing.
+
 ## Quick start
+
+### Build from source
 
 With Rust and Cargo installed, run these commands from the repository root.
 
