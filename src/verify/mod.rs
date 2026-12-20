@@ -328,6 +328,33 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_snapshot_covers_compiled_examples_and_policy_fixtures() {
+        let (text, plan) = load("stst.toml").unwrap();
+        let mut files = std::collections::BTreeSet::new();
+        snapshot::digest_with(
+            "stst.toml",
+            &text,
+            "rust",
+            &plan.checks["rust"],
+            |path, _| {
+                files.insert(path);
+            },
+        )
+        .unwrap();
+        for path in [
+            "examples/native.rs",
+            "examples/team.toml",
+            "examples/presets/services.toml",
+        ] {
+            assert!(
+                files.contains(Path::new(path)),
+                "add {path} to checks.rust.inputs in stst.toml"
+            );
+        }
+    }
+
     #[test]
     fn shared_files_reach_every_declared_consumer() {
         let p:Plan=toml::from_str("[checks.a]\ncommand=['a']\ninputs=['a','shared']\n[checks.b]\ncommand=['b']\ninputs=['b','shared']").unwrap();

@@ -1,5 +1,5 @@
 [checks.rust]
 command = ["cargo", "test", "--locked"]
-inputs = ["src", "tests", "Cargo.toml", "Cargo.lock"]
+inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock"]
 timeout_ms = 180000
 share = true
