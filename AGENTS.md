@@ -73,3 +73,11 @@ rule gives no credit toward this limit.
    examples in public files. Keep internal code, identifiers, and logs out.
 4. Report what changed, what passed, what failed, and anything you could not
    verify. State the scope of partial checks so reviewers know what remains.
+
+## Repository checks
+
+| Rule | Enforcement |
+| --- | --- |
+| Include compiled examples and embedded policy fixtures in the Rust check inputs. | `rust_snapshot_covers_compiled_examples_and_policy_fixtures` checks the files hashed by the repository plan. |
+| Reuse bundled presets in the team example. | `context_and_staged_levels` checks the origin that the CLI reports for each bundled rule. |
+| Format Rust code before submitting changes. | `cargo fmt --check` runs in `.github/workflows/ci.yml` alongside Clippy and the test suite. |
