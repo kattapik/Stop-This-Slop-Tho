@@ -107,7 +107,7 @@ fn run(
                     path.to_str().ok_or("expected UTF-8 path")?,
                     config.map(String::as_str),
                 )?;
-                let mut ids:Vec<_> = context["rules"]
+                let mut ids: Vec<_> = context["rules"]
                     .as_array()
                     .unwrap()
                     .iter()

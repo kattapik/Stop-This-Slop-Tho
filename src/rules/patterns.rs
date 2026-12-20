@@ -169,8 +169,12 @@ pub(super) fn matches(
 ) -> bool {
     let d = &r.definition;
     match (d.kind, kind) {
-        (Kind::PublicEntrypoint|Kind::IsolateFeatures,k)=>dependency(k).is_some_and(|spec|super::checks::violates(ctx.path,&module_path(ctx.path,spec,aliases),d)),
-        (Kind::SelfAssertion|Kind::MockSubject,AstKind::CallExpression(call))=>crate::integrity::is_test_file(ctx.path)&&super::checks::weak(ctx,call,d.kind),
+        (Kind::PublicEntrypoint | Kind::IsolateFeatures, k) => dependency(k).is_some_and(|spec| {
+            super::checks::violates(ctx.path, &module_path(ctx.path, spec, aliases), d)
+        }),
+        (Kind::SelfAssertion | Kind::MockSubject, AstKind::CallExpression(call)) => {
+            crate::integrity::is_test_file(ctx.path) && super::checks::weak(ctx, call, d.kind)
+        }
         (Kind::ForbidImport, k) => dependency(k).is_some_and(|s| Some(s) == d.from.as_deref()),
         (Kind::Boundary, k) => {
             dependency(k).is_some_and(|s| r.pattern.is_match(&module_path(ctx.path, s, aliases)))

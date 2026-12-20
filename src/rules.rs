@@ -6,8 +6,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
-mod definition;
 mod checks;
+mod definition;
 mod layers;
 pub(crate) mod patterns;
 use std::collections::BTreeSet;
@@ -32,7 +32,7 @@ fn valid_id(id: &str) -> bool {
 pub struct Policy {
     pub forbidden_literals: BTreeSet<String>,
     custom: Vec<Rule>,
-    references: Vec<(GlobSet,Reference)>,
+    references: Vec<(GlobSet, Reference)>,
     overrides: Vec<(GlobSet, Override)>,
     levels: BTreeMap<String, Level>,
     pub(crate) aliases: BTreeMap<String, String>,
@@ -47,7 +47,7 @@ struct Config {
     rule: Vec<Definition>,
     presets: Vec<String>,
     architecture: Vec<layers::Architecture>,
-    reference:Vec<Reference>,
+    reference: Vec<Reference>,
     #[serde(rename = "override")]
     overrides: Vec<Override>,
     scopes: BTreeMap<String, Vec<String>>,
@@ -59,13 +59,13 @@ struct Config {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Reference {
-    scope:String,
-    example:String,
-    description:String,
-    origin:Option<String>,
+    scope: String,
+    example: String,
+    description: String,
+    origin: Option<String>,
 }
 
-#[derive(Deserialize,Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Override {
     include: Vec<String>,
@@ -176,12 +176,16 @@ impl TryFrom<Config> for Policy {
     fn try_from(mut config: Config) -> Result<Self, String> {
         let mut ids = BTreeSet::from(RESERVED.map(String::from));
         ids.insert("architecture/no-cycles".into());
-        let mut references=vec![];
+        let mut references = vec![];
         for r in config.reference {
-            if r.description.trim().is_empty() || r.example.contains([':', '\\']) || r.example.split('/').any(|s|matches!(s,""|"."|"..")) || !crate::supported(Path::new(&r.example)){
+            if r.description.trim().is_empty()
+                || r.example.contains([':', '\\'])
+                || r.example.split('/').any(|s| matches!(s, "" | "." | ".."))
+                || !crate::supported(Path::new(&r.example))
+            {
                 return Err("reference needs a relative JS/TS example and description".into());
             }
-            references.push((globs(std::slice::from_ref(&r.scope))?,r));
+            references.push((globs(std::slice::from_ref(&r.scope))?, r));
         }
         let mut custom = Vec::new();
         for arch in config.architecture {
@@ -263,7 +267,9 @@ impl TryFrom<Config> for Policy {
         }
         let mut overrides = Vec::new();
         for row in config.overrides {
-            if row.levels.contains_key("architecture/no-cycles"){return Err("cycle checking is a graph-wide level".into())}
+            if row.levels.contains_key("architecture/no-cycles") {
+                return Err("cycle checking is a graph-wide level".into());
+            }
             if row.include.is_empty()
                 || row.levels.is_empty()
                 || row.levels.keys().any(|k| !ids.contains(k))
@@ -286,11 +292,16 @@ impl TryFrom<Config> for Policy {
 }
 
 impl Policy {
-    fn references_for<'a>(&'a self,path:&'a str)->impl Iterator<Item=&'a Reference>{
-        self.references.iter().filter(move |(glob,r)|glob.is_match(path)&&r.example!=path).map(|(_,r)|r)
+    fn references_for<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Reference> {
+        self.references
+            .iter()
+            .filter(move |(glob, r)| glob.is_match(path) && r.example != path)
+            .map(|(_, r)| r)
     }
-    pub(crate) fn cycles(&self)->bool{
-        self.levels.get("architecture/no-cycles").is_some_and(|l|*l!=Level::Off)
+    pub(crate) fn cycles(&self) -> bool {
+        self.levels
+            .get("architecture/no-cycles")
+            .is_some_and(|l| *l != Level::Off)
     }
     fn scoped<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Rule> {
         self.custom.iter().filter(move |r| {
@@ -347,7 +358,9 @@ impl Policy {
                 )
             }
         }
-        if self.cycles(){add("graph","architecture/no-cycles")}
+        if self.cycles() {
+            add("graph", "architecture/no-cycles")
+        }
         for r in &self.custom {
             let d = &r.definition;
             add(d.origin.as_deref().or(config).unwrap_or("policy"), &d.id);
@@ -392,7 +405,9 @@ impl Policy {
                 rules.push(json!({"id":id,"severity":"error","source":"native"}))
             }
         }
-        if self.cycles(){rules.push(json!({"id":"architecture/no-cycles","severity":self.level("architecture/no-cycles"),"source":config.unwrap_or("graph")}))}
+        if self.cycles() {
+            rules.push(json!({"id":"architecture/no-cycles","severity":self.level("architecture/no-cycles"),"source":config.unwrap_or("graph")}))
+        }
         for r in self.scoped(path) {
             let d = &r.definition;
             rules.push(json!({
@@ -507,8 +522,10 @@ impl Policy {
                 out.push(Diagnostic::new(&d.id, offset, &d.reason, &d.fix));
             }
         }
-        if let Some(reference)=self.references_for(ctx.path).next(){
-            for item in out.iter_mut(){item.suggest_example(&reference.example);}
+        if let Some(reference) = self.references_for(ctx.path).next() {
+            for item in out.iter_mut() {
+                item.suggest_example(&reference.example);
+            }
         }
         let mut emitted = Vec::new();
         for (ids, check) in &self.native {

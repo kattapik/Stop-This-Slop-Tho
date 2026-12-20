@@ -50,22 +50,43 @@ impl Definition {
             return Err(invalid());
         }
         let defaults = match self.kind {
-            Kind::PublicEntrypoint|Kind::IsolateFeatures=>{
-                if module.split('/').any(|s|matches!(s,""|"."|"..")||s.contains(['*','\\',':'])) || self.symbol.is_some() || !self.pattern.is_empty(){return Err(invalid())}
-                self.pattern=".*".into();
-                if self.kind==Kind::PublicEntrypoint{
-                    ("A different module owns this private path.".into(),"Import from the feature root or its index.".into())
-                }else{
-                    ("This feature depends directly on a sibling.".into(),"Use a shared contract outside the feature tree.".into())
+            Kind::PublicEntrypoint | Kind::IsolateFeatures => {
+                if module
+                    .split('/')
+                    .any(|s| matches!(s, "" | "." | "..") || s.contains(['*', '\\', ':']))
+                    || self.symbol.is_some()
+                    || !self.pattern.is_empty()
+                {
+                    return Err(invalid());
+                }
+                self.pattern = ".*".into();
+                if self.kind == Kind::PublicEntrypoint {
+                    (
+                        "A different module owns this private path.".into(),
+                        "Import from the feature root or its index.".into(),
+                    )
+                } else {
+                    (
+                        "This feature depends directly on a sibling.".into(),
+                        "Use a shared contract outside the feature tree.".into(),
+                    )
                 }
             }
-            Kind::SelfAssertion|Kind::MockSubject=>{
-                if self.from.is_some()||self.symbol.is_some()||!self.pattern.is_empty(){return Err(invalid())}
-                self.pattern=".*".into();
-                if self.kind==Kind::SelfAssertion{
-                    ("The test compares the same expression twice.".into(),"Assert an independently computed result or a known expected value.".into())
-                }else{
-                    ("The assertion calls a mock directly.".into(),"Call the real subject and mock its dependency instead.".into())
+            Kind::SelfAssertion | Kind::MockSubject => {
+                if self.from.is_some() || self.symbol.is_some() || !self.pattern.is_empty() {
+                    return Err(invalid());
+                }
+                self.pattern = ".*".into();
+                if self.kind == Kind::SelfAssertion {
+                    (
+                        "The test compares the same expression twice.".into(),
+                        "Assert an independently computed result or a known expected value.".into(),
+                    )
+                } else {
+                    (
+                        "The assertion calls a mock directly.".into(),
+                        "Call the real subject and mock its dependency instead.".into(),
+                    )
                 }
             }
             Kind::ForbidCall

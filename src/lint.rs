@@ -19,7 +19,9 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(crate) fn suggest_example(&mut self,path:&str){self.fix.push_str(&format!(" See {path}."));}
+    pub(crate) fn suggest_example(&mut self, path: &str) {
+        self.fix.push_str(&format!(" See {path}."));
+    }
     pub(crate) fn with_repair(
         mut self,
         action: &'static str,

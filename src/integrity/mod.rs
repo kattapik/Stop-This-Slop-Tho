@@ -1,6 +1,6 @@
 mod contracts;
 mod inventory;
-pub(crate) use inventory::{is_test_file,member_path};
+pub(crate) use inventory::{is_test_file, member_path};
 pub(crate) use semantics::canonical;
 mod policy;
 mod semantics;

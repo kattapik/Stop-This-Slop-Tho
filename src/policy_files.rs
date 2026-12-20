@@ -91,7 +91,8 @@ fn visit(
     }
     for (key, value) in doc {
         match key.as_str() {
-            "forbidden_literals" | "presets" | "rule" | "override" | "architecture" | "reference" => {
+            "forbidden_literals" | "presets" | "rule" | "override" | "architecture"
+            | "reference" => {
                 let items = value
                     .as_array()
                     .ok_or_else(|| format!("{path}: expected array for {key}"))?;
@@ -101,7 +102,10 @@ fn visit(
                     .as_array_mut()
                     .unwrap();
                 for mut item in items.iter().cloned() {
-                    if matches!(key.as_str(), "rule" | "override" | "architecture" | "reference") {
+                    if matches!(
+                        key.as_str(),
+                        "rule" | "override" | "architecture" | "reference"
+                    ) {
                         let row = item
                             .as_table_mut()
                             .ok_or_else(|| format!("{path}: expected {key} table"))?;
@@ -112,8 +116,10 @@ fn visit(
                             return Err(format!("{path}: {key} origin is set by the loader"));
                         }
                     }
-                    if matches!(key.as_str(), "rule" | "override" | "architecture" | "reference")
-                        || !out.contains(&item)
+                    if matches!(
+                        key.as_str(),
+                        "rule" | "override" | "architecture" | "reference"
+                    ) || !out.contains(&item)
                     {
                         out.push(item);
                     }
