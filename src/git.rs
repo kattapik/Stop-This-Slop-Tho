@@ -176,7 +176,7 @@ pub fn staged(root: &Path, config: Option<&str>) -> Result<(Vec<File>, super::Po
     let diff = checked(output, "diff --cached")?;
     let mut entries = entries(&diff)?;
     if entries.iter().any(|(path, _)| sources.contains(*path))
-        || (policy.cycles()
+        || ((policy.needs_index())
             && entries
                 .iter()
                 .any(|(path, _)| super::supported(Path::new(path))))
@@ -357,4 +357,74 @@ pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet
         inventories,
         paths,
     })
+}
+
+pub(crate) fn project_sources() -> Result<std::collections::BTreeSet<String>, String> {
+    if !Path::new(".git").exists() {
+        let mut files = std::collections::BTreeSet::new();
+        crate::collect(Path::new("."), &mut files)?;
+        return Ok(files
+            .into_iter()
+            .map(|p| {
+                p.strip_prefix("./")
+                    .or_else(|| p.strip_prefix(".\\"))
+                    .unwrap_or(&p)
+                    .to_owned()
+            })
+            .collect());
+    }
+    let output = git(Path::new("."))
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let list =
+        String::from_utf8(checked(output, "ls-files")?).map_err(|_| "expected UTF-8 git paths")?;
+    let mut paths = std::collections::BTreeSet::new();
+    for name in list.split_terminator('\0') {
+        let p = Path::new(name);
+        if !crate::supported(p) || name.split('/').any(|s| s == "node_modules") {
+            continue;
+        }
+        match p.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {
+                paths.insert(name.to_owned());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err(format!("{name}: expected regular source")),
+        }
+    }
+    Ok(paths)
+}
+
+pub(crate) fn staged_config() -> Result<(Option<&'static str>, bool), String> {
+    let out = git(Path::new("."))
+        .args(["ls-files", "--cached", "--", "stst.toml", "policy.toml"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let names = checked(out, "ls-files")?;
+    let exists = |p: &str| Ok(names.split(|b| *b == b'\n').any(|s| s == p.as_bytes()));
+    Ok((
+        crate::policy_files::discover(exists, |p| staged_policy(Path::new("."), p))?,
+        exists("stst.toml")?,
+    ))
+}
+pub(crate) fn has_head() -> Result<bool, String> {
+    if !Path::new(".git").try_exists().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    let output = git(Path::new("."))
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err("Cannot resolve Git HEAD".into()),
+    }
 }

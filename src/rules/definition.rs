@@ -40,7 +40,8 @@ impl Definition {
             .target
             .as_deref()
             .is_some_and(|t| t != "class-property" || self.kind != Kind::RequireDecorator)
-            || (!self.properties.is_empty() && self.kind != Kind::ObjectShape)
+            || (!self.properties.is_empty()
+                && !matches!(self.kind, Kind::ObjectShape | Kind::RequireUtility))
             || ((self.argument_from.is_some() || !self.argument_symbols.is_empty())
                 && (self.kind != Kind::RequireExtends
                     || self.argument_from.is_none()
@@ -130,6 +131,15 @@ impl Definition {
                         format!("{action} {symbol} from {module}."),
                     )
                 }
+            }
+            Kind::RequireUtility => {
+                if module.trim().is_empty() || symbol.trim().is_empty() || self.pattern.is_empty() {
+                    return Err(invalid());
+                }
+                (
+                    format!("Expected {symbol} at this call."),
+                    format!("Use {symbol} from {module}."),
+                )
             }
             Kind::ObjectShape if !self.properties.is_empty() => {
                 if !self.pattern.is_empty() {

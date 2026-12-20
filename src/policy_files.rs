@@ -133,7 +133,7 @@ fn visit(
                     }
                 }
             }
-            "aliases" | "levels" | "scopes" | "utilities" => {
+            "policy" | "aliases" | "levels" | "scopes" | "utilities" => {
                 let Value::Table(map) = value else {
                     return Err(format!("{path}: expected table for {key}"));
                 };
@@ -150,4 +150,40 @@ fn visit(
     stack.pop();
     paths.insert(path.into());
     Ok(())
+}
+pub(crate) fn default_path() -> Result<Option<&'static str>, String> {
+    discover(
+        |p| Path::new(p).try_exists().map_err(|e| e.to_string()),
+        |p| std::fs::read_to_string(p).map_err(|e| e.to_string()),
+    )
+}
+pub(crate) fn discover(
+    exists: impl Fn(&str) -> Result<bool, String>,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<&'static str>, String> {
+    if !exists("policy.toml")? {
+        return Ok(exists("stst.toml")?.then_some("stst.toml"));
+    }
+    if exists("stst.toml")? {
+        let doc: Table = toml::from_str(&read("stst.toml")?).map_err(|e| e.to_string())?;
+        if doc.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "suppressions"
+                    | "checks"
+                    | "defaults"
+                    | "jobs"
+                    | "contract_checks"
+                    | "test_inventory"
+                    | "ci"
+            )
+        }) {
+            let (_, _, paths) = load("stst.toml", read)?;
+            if !paths.contains("policy.toml") {
+                return Err("Two policies found. Add extends = 'policy.toml' to stst.toml or consolidate them.".into());
+            }
+            return Ok(Some("stst.toml"));
+        }
+    }
+    Ok(Some("policy.toml"))
 }

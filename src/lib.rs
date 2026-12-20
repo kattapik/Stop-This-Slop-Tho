@@ -3,6 +3,7 @@ mod git;
 mod index;
 mod integrity;
 mod lint;
+mod overview;
 mod policy_files;
 mod rules;
 mod verify;
@@ -85,7 +86,7 @@ fn collect(path: &Path, paths: &mut BTreeSet<String>) -> Result<(), String> {
 }
 
 pub fn check_paths(inputs: &[String], policy: &Policy) -> Result<Report, String> {
-    if policy.cycles() {
+    if policy.needs_index() {
         return index::check(inputs, policy, "", None, &[]);
     }
     let paths = source_paths(inputs)?;
@@ -145,7 +146,7 @@ fn staged_with_rules(
     for &(name, check) in packs {
         policy.add_rule(name, check)?;
     }
-    if policy.cycles() {
+    if policy.needs_index() {
         return Ok(index::staged(&files, &policy));
     }
     let read = |file: &File| {

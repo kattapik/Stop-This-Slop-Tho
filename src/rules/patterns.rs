@@ -57,7 +57,10 @@ fn imported(ctx: &Context, expr: &Expression) -> Option<String> {
     Some(format!("{module}#{symbol}"))
 }
 
-fn imported_binding<'a>(ctx: &Context<'a>, expr: &Expression<'a>) -> Option<(&'a str, String)> {
+pub(crate) fn imported_binding<'a>(
+    ctx: &Context<'a>,
+    expr: &Expression<'a>,
+) -> Option<(&'a str, String)> {
     let (base, member) = match expr.without_parentheses() {
         Expression::StaticMemberExpression(m) => (&m.object, Some(m.property.name.as_str())),
         e => (e, None),
@@ -161,6 +164,195 @@ fn matches_object_shape(r: &Rule, properties: &[ObjectPropertyKind<'_>]) -> bool
     }
 }
 
+pub(crate) fn returned<'a>(body: &'a oxc_ast::ast::FunctionBody<'a>) -> Option<&'a Expression<'a>> {
+    let (last, prior) = body.statements.split_last()?;
+    for stmt in prior {
+        let oxc_ast::ast::Statement::VariableDeclaration(d) = stmt else {
+            return None;
+        };
+        if d.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+            return None;
+        }
+    }
+    let oxc_ast::ast::Statement::ReturnStatement(ret) = last else {
+        return None;
+    };
+    ret.argument.as_ref()
+}
+fn local_const<'a>(ctx: &Context<'a>, expr: &Expression<'a>) -> Option<&'a Expression<'a>> {
+    let AstKind::VariableDeclarator(v) = declaration(ctx, expr)? else {
+        return None;
+    };
+    let AstKind::VariableDeclaration(d) = ctx.semantic.nodes().parent_kind(v.node_id.get()) else {
+        return None;
+    };
+    if d.kind != oxc_ast::ast::VariableDeclarationKind::Const
+        || !matches!(v.id, oxc_ast::ast::BindingPattern::BindingIdentifier(_))
+    {
+        return None;
+    }
+    v.init.as_ref()
+}
+pub(crate) fn origin<'a>(
+    ctx: &Context<'a>,
+    mut expr: &'a Expression<'a>,
+) -> Option<(&'a str, String)> {
+    for _ in 0..16 {
+        expr = expr.without_parentheses();
+        if let Expression::CallExpression(c) = expr {
+            if let Some(binding) = imported_binding(ctx, &c.callee) {
+                return Some(binding);
+            }
+            expr = match declaration(ctx, &c.callee)? {
+                AstKind::Function(f) if !f.r#async && !f.generator => returned(f.body.as_ref()?)?,
+                AstKind::VariableDeclarator(_) => {
+                    let Expression::ArrowFunctionExpression(f) = local_const(ctx, &c.callee)?
+                    else {
+                        return None;
+                    };
+                    if f.r#async {
+                        return None;
+                    }
+                    match &f.body {
+                        oxc_ast::ast::ArrowFunctionBody::FunctionBody(b) => returned(b)?,
+                        b => b.as_expression()?,
+                    }
+                }
+                _ => return None,
+            };
+        } else {
+            expr = local_const(ctx, expr)?;
+        }
+    }
+    None
+}
+
+pub(crate) fn utility_module(path: &str, spec: &str, aliases: &BTreeMap<String, String>) -> String {
+    if spec.starts_with('.') || aliases.keys().any(|a| spec.starts_with(a)) {
+        module_path(path, spec, aliases)
+    } else {
+        format!("package:{spec}")
+    }
+}
+pub(crate) type Binding = (String, String);
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub(crate) struct Trace {
+    pub rule: String,
+    pub line: usize,
+    pub column: usize,
+    pub actual: Binding,
+    pub expected: Binding,
+}
+pub(crate) fn traces(ctx: &Context, policy: &Policy, findings: &[crate::Finding]) -> Vec<Trace> {
+    let rules: Vec<_> = policy
+        .scoped(ctx.path)
+        .filter(|r| {
+            r.definition.kind == Kind::RequireUtility
+                && findings.iter().any(|f| f.rule == r.definition.id)
+        })
+        .collect();
+    if rules.is_empty() {
+        return vec![];
+    }
+    let mut pos = crate::lint::Position::default();
+    let mut out = vec![];
+    for node in ctx.semantic.nodes().iter() {
+        let AstKind::CallExpression(call) = node.kind() else {
+            continue;
+        };
+        for rule in &rules {
+            let mut link = None;
+            if bypasses_utility(ctx, rule, call, &policy.aliases, &mut link)
+                && let Some((actual, expected)) = link
+            {
+                let (line, column) = pos.advance(ctx.source, call.span.start as usize);
+                out.push(Trace {
+                    rule: rule.definition.id.clone(),
+                    line,
+                    column,
+                    actual,
+                    expected,
+                });
+            }
+        }
+    }
+    out
+}
+fn bypasses_utility<'a>(
+    ctx: &Context<'a>,
+    rule: &Rule,
+    call: &CallExpression<'a>,
+    aliases: &BTreeMap<String, String>,
+    link: &mut Option<(Binding, Binding)>,
+) -> bool {
+    let d = &rule.definition;
+    if !crate::integrity::member_path(&call.callee).is_some_and(|name| rule.pattern.is_match(&name))
+    {
+        return false;
+    }
+    let Some(mut arg) = call.arguments.first().and_then(|a| a.as_expression()) else {
+        return d.properties.is_empty();
+    };
+    for _ in 0..16 {
+        match arg.without_parentheses() {
+            Expression::CallExpression(_) => {
+                let Some((module, symbol)) = origin(ctx, arg) else {
+                    return true;
+                };
+                let actual = (utility_module(ctx.path, module, aliases), symbol);
+                let expected = (
+                    utility_module(ctx.path, d.from.as_deref().unwrap(), aliases),
+                    d.symbol.clone().unwrap(),
+                );
+                if actual == expected {
+                    return false;
+                }
+                *link = Some((actual, expected));
+                return true;
+            }
+            Expression::ObjectExpression(obj) => {
+                if d.properties.is_empty() || matches_object_shape(rule, &obj.properties) {
+                    return true;
+                }
+                let mut spread = None;
+                let mut partial = false;
+                for property in &obj.properties {
+                    match property {
+                        ObjectPropertyKind::MethodProperty(_) => return true,
+                        ObjectPropertyKind::SpreadProperty(p) => {
+                            if spread.replace(&p.argument).is_some() {
+                                return true;
+                            }
+                        }
+                        ObjectPropertyKind::ObjectProperty(p) => {
+                            let Some(key) = p.key.static_name() else {
+                                return true;
+                            };
+                            partial |= d
+                                .properties
+                                .iter()
+                                .any(|k| Some(k.as_str()) == key.as_str());
+                        }
+                    }
+                }
+                let Some(value) = spread else { return false };
+                if partial {
+                    return true;
+                }
+                arg = value;
+            }
+            Expression::Identifier(_) => {
+                let Some(value) = local_const(ctx, arg) else {
+                    return true;
+                };
+                arg = value;
+            }
+            _ => return true,
+        }
+    }
+    true
+}
+
 pub(super) fn matches(
     ctx: &Context,
     r: &Rule,
@@ -192,6 +384,9 @@ pub(super) fn matches(
         }
         (Kind::RequireDecorator, AstKind::AccessorProperty(p)) => {
             missing_decorator(ctx, r, p.node_id.get(), &p.decorators)
+        }
+        (Kind::RequireUtility, AstKind::CallExpression(call)) => {
+            bypasses_utility(ctx, r, call, aliases, &mut None)
         }
         (Kind::ObjectShape, AstKind::ObjectExpression(obj)) => {
             matches_object_shape(r, &obj.properties)

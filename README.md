@@ -25,12 +25,24 @@ you work. For example, a team can require a shared pagination helper and
 show contributors exactly where to import it. Each finding explains what
 went wrong and suggests a fix.
 
-With STST on your PATH, try the TypeScript example in this repository.
-Built-in lint runs without Node.js, a configuration file, or a CI service.
+From the project root, inspect the rules before you edit. Review any
+commands in `stst.toml` before you run them.
 
 ```sh
-stst lint examples/mode.ts
+stst context
+stst verify
 ```
+
+Use `stst context --architecture --convention` for team rules or
+`stst context --utility paginate` to find a shared function and a caller.
+Run `stst context --checks` to see configured commands. Only the utility
+section needs to scan source files.
+
+`stst verify` runs the [project checks](docs/verification.md#run-a-plan).
+It prints up to five issues with fixes. Use `--json` for every finding.
+Built-in JS and TS checks work without a plan, Node.js, or a CI service.
+See [Require a shared function](docs/configuration.md#require-a-shared-function)
+to block a second implementation of pagination.
 
 Use STST alongside ESLint or Oxlint for [team-specific rules](docs/team-policy.md).
 Start with the [TOML walkthrough](docs/configuration.md) or inspect the

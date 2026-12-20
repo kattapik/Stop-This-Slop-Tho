@@ -48,9 +48,29 @@ for other layouts.
 ## Run a plan
 
 ```sh
+stst verify
+stst verify --quick
+stst verify --staged
 stst verify --json
 stst verify --config checks.toml --changed client/src/main.ts --json
 ```
+
+At a Git root with a commit, the default command checks changes against
+`HEAD` first. Integrity failures stop execution. Review and commit a new
+`stst.toml` separately before protected verification. Without a Git base,
+STST can still check local sources and run a plan.
+
+STST checks tracked and unignored JS and TS files, applies configured
+suppression limits, and runs enabled commands. Put rules in `stst.toml`
+or use `policy.toml` alongside a command-only plan. If both files define
+rules, add `extends = "policy.toml"` at the top of `stst.toml`.
+
+- `--quick` selects commands from Git changes and keeps the full source
+  scan. Unknown paths or an empty change list select the full plan.
+- `--staged` checks the index, including its policy. It never runs
+  working-tree commands. Run plain `verify` for the full plan.
+- `--config` runs the named command plan alone. Use `--base` for an
+  explicit trusted commit with the default plan.
 
 The default file is [stst.toml](../stst.toml). This shorter example runs
 only the Rust test suite.
@@ -133,8 +153,10 @@ minima. Protect the plan in review. Agents must never raise their limits.
 Inspect `checks` by ID. A check includes its severity, input roots, program,
 working directory, snapshot digest and status. Completed commands also
 report exit code, elapsed milliseconds and whether the caller joined
-another process. The CLI prints JSON to stdout and sends tool diagnostics
-to stderr. Default timeout is 120000 ms. Timeout stops the direct child.
+another process. On failure, STST selects a short diagnostic from the
+command output. Run the command directly for its full log. Use `--json`
+for every finding and check result. Default timeout is 120000 ms.
+Timeout stops the direct child.
 Commands that start services must arrange their own cleanup.
 
 The BLAKE3 digest covers the working directory, executable path and STST

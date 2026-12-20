@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Architecture {
     scope: String,
@@ -11,7 +11,7 @@ pub(super) struct Architecture {
     dependencies: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize, Clone)]
 #[serde(untagged)]
 enum Directories {
     One(String),

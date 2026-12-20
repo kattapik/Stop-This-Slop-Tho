@@ -1,7 +1,7 @@
 use crate::{NativeRule, Policy, Report};
 use std::{env, fs, path::Path, process::ExitCode};
 
-const HELP: &str = "stst init [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context <path> [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
+const HELP: &str = "stst init [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
 stst check --staged [--config <policy.toml>] [--json]
 stst rules [--config <policy.toml>]
 
@@ -15,6 +15,7 @@ fn run(
 ) -> Result<Option<Report>, String> {
     let mut args = args.iter();
     let command = args.next().ok_or(HELP)?;
+    let mut sections = Vec::new();
     let mut paths = Vec::new();
     let mut config = None;
     let mut staged = false;
@@ -24,6 +25,11 @@ fn run(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => {}
+            "--architecture" | "--utility" | "--convention" | "--checks"
+                if command == "context" =>
+            {
+                sections.push(&arg[2..])
+            }
             "--cache" if command == "lint" && cache.is_none() => {
                 cache = Some(Path::new(args.next().ok_or("missing cache directory")?))
             }
@@ -47,11 +53,23 @@ fn run(
         return crate::integrity::check(base.unwrap_or("HEAD"), staged)
             .map(|(_, report)| Some(report));
     }
+    let auto;
+    if command == "context" && config.is_none() {
+        auto = crate::policy_files::default_path()?.map(str::to_owned);
+        config = auto.as_ref();
+    }
     let list = match command.as_str() {
         "check" if staged && paths.is_empty() => {
             return crate::staged_with_rules(Path::new("."), config.map(String::as_str), packs)
                 .map(Some);
         }
+        "context"
+            if !staged
+                && (paths.is_empty() || (paths.len() == 1 && sections.contains(&"utility"))) =>
+        {
+            false
+        }
+        "context" | "explain" if !sections.is_empty() => return Err(HELP.into()),
         "context" | "explain" if !staged && paths.len() == 1 => false,
         "rules" if !staged && paths.is_empty() && !json => true,
         "lint" if !staged && !paths.is_empty() => false,
@@ -94,6 +112,17 @@ fn run(
         }
         return Ok(None);
     }
+    if command == "context" && (paths.is_empty() || !sections.is_empty()) {
+        crate::overview::show(
+            &policy,
+            &policy_text,
+            config.map(String::as_str),
+            &sections,
+            paths.first().map_or("", String::as_str),
+            json,
+        )?;
+        return Ok(None);
+    }
     if command == "context" {
         let v = if Path::new(&paths[0]).is_dir() {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -123,7 +152,7 @@ fn run(
         if json {
             println!("{v}")
         } else {
-            println!("{v:#}")
+            crate::overview::show_paths(&policy, &v)
         };
         return Ok(None);
     }

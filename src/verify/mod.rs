@@ -4,6 +4,7 @@ mod execution;
 mod graph;
 mod init;
 mod mutation;
+mod project;
 mod session;
 mod snapshot;
 mod staged_cache;
@@ -91,6 +92,7 @@ fn valid(p: &Path) -> bool {
 fn parse_plan(text: &str) -> Result<Plan> {
     let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     for key in [
+        "policy",
         "suppressions",
         "extends",
         "architecture",
@@ -195,6 +197,8 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
     if args[0] == "mutate" {
         return mutation::run(&args[1..]);
     }
+    let mut staged = false;
+    let mut quick = false;
     let mut iter = args[1..].iter();
     let session = if args[0] == "session" {
         Some(iter.next().ok_or("missing check name")?)
@@ -207,6 +211,8 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--json" => (),
+            "--staged" if !staged && session.is_none() => staged = true,
+            "--quick" if !quick && session.is_none() => quick = true,
             "--base" if base.is_none() && session.is_none() && config.is_none() => {
                 base = Some(iter.next().ok_or("missing base commit")?.as_str());
             }
@@ -223,13 +229,31 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
             _ => return Err(format!("unexpected argument {arg}")),
         }
     }
+    if (staged || quick)
+        && (config.is_some() || base.is_some() || !changed.is_empty() || staged && quick)
+    {
+        return Err("use --staged or --quick alone".into());
+    }
+    let automatic = session.is_none() && config.is_none() && base.is_none();
+    if automatic && crate::git::has_head()? {
+        base = Some("HEAD");
+    }
     let mut contracts = vec![];
+    let changes;
     let trusted = if let Some(base) = base {
-        let (commit, mut report) = crate::integrity::check(base, false)?;
-        if report
-            .findings
-            .iter()
-            .any(|f| f.rule.starts_with("contract/"))
+        let mut diff = crate::git::changes(Path::new("."), base, staged)?;
+        let commit = diff.commit;
+        changes = diff.paths;
+        if quick {
+            changed.extend(changes.iter().map(Path::new));
+        }
+        let mut report = crate::integrity::inspect_changes(&mut diff.files, &diff.inventories);
+        if !staged
+            && report
+                .findings
+                .iter()
+                .any(|f| f.rule.starts_with("contract/"))
+            && (!automatic || crate::git::base_plan(&commit).is_ok())
         {
             let trusted: Plan = parse_plan(&crate::git::base_plan(&commit)?)?;
             if !trusted.contract_checks.is_empty() {
@@ -240,6 +264,13 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
             }
         }
         if !report.errors.is_empty() || !report.findings.is_empty() {
+            if automatic && !staged && Path::new("stst.toml").is_file() {
+                let text = fs::read_to_string("stst.toml").map_err(|e| e.to_string())?;
+                let doc: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
+                if doc.contains_key("checks") {
+                    validate(&parse_plan(&text)?)?;
+                }
+            }
             let (code, status) = if report.errors.is_empty() {
                 (1, "fail")
             } else {
@@ -259,8 +290,27 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
         None
     };
     let path = config.unwrap_or("stst.toml");
+    let mut native = None;
+    if session.is_none() && config.is_none() {
+        let (code, mut result, checks) = project::native(staged)?;
+        if let Some(commit) = &trusted {
+            result["integrity"] = json!({"base":commit,"status":"clear"});
+        }
+        if staged || !checks || code == 2 {
+            if (!automatic || !contracts.is_empty()) && !checks {
+                return Err("missing trusted checks in stst.toml".into());
+            }
+            if !contracts.is_empty() {
+                result["integrity"] = json!({"status":"unverified","changes":contracts});
+            }
+            return Ok((code, result));
+        }
+        native = Some((code, result));
+    }
     let (text, mut plan) = load(path)?;
-    if let Some(base) = trusted.as_deref() {
+    if let Some(base) = trusted.as_deref()
+        && (!automatic || !contracts.is_empty())
+    {
         crate::integrity::validate_plan(base, &text)?;
     }
     if let Some(id) = session {
@@ -268,7 +318,16 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
     }
     let graph = graph::expand(&mut plan)?;
     let full = !contracts.is_empty() || needs_full_run(&plan, &changed);
-    let (code, mut result) = evaluate(plan, path, &text, &changed, full)?;
+    let (mut code, mut result) = evaluate(plan, path, &text, &changed, full)?;
+    if let Some((native_code, mut v)) = native {
+        code = code.max(native_code);
+        result["status"] = json!(["pass", "fail", "incomplete"][code as usize]);
+        for key in ["checked", "policy", "findings", "errors", "baseline"] {
+            if let Some(value) = v.get_mut(key) {
+                result[key] = value.take();
+            }
+        }
+    }
     result["dependencies"] = json!(graph);
     if let Some(base) = trusted {
         result["integrity"] = json!({"base":base,"status":"clear"});
@@ -371,6 +430,8 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
     if !v.is_null() {
         if args.iter().any(|s| s == "--json") || args[0] == "session" {
             println!("{v}")
+        } else if args[0] == "verify" {
+            project::brief(&v);
         } else if args[0] == "init" {
             if let Some(text) = v["config"].as_str() {
                 print!("{text}");

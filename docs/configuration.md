@@ -229,3 +229,99 @@ verification commands. Use `command = ["stst", "lint", "src", "--config",
 inputs. The verification command runs declared checks only. Passing
 `--config` explicitly selects the lint policy. Existing split setups
 with a separate `policy.toml` continue to work.
+
+## Require a shared function
+
+Put this policy in `stst.toml` to require a pagination helper in the same
+directory as each caller. For a shared module across directories, use
+the project's import alias in `from`.
+
+```toml
+[policy.pagination]
+title = "Shared pagination"
+description = "Keep page offsets consistent across list queries."
+rules = { "reuse/page" = "error", "reuse/duplicate-logic" = "warn" }
+
+[[rule]]
+id = "reuse/page"
+kind = "require-utility"
+from = "./page"
+symbol = "paginate"
+pattern = '(^|\.)findMany$'
+properties = ["skip", "take"]
+```
+
+Run `stst context --convention` to see the title, description, and levels.
+Choose one place for each level. Repeating an ID in another group or
+in `[levels]` is an error.
+
+Run `stst verify` on a caller that builds its own options.
+
+```ts
+db.findMany({ skip: page * size - size, take: size })
+```
+
+```text
+ERROR query.ts:1 [reuse/page]  Expected paginate at this call.
+  Fix: Use paginate from ./page.
+```
+
+Use the approved import. A local alias is valid.
+
+```ts
+import { paginate as buildPage } from './page'
+const options = buildPage(page, size)
+db.findMany(options)
+```
+
+The rule checks the first argument at matching calls. It follows local
+`const` bindings and checks the imported symbol and module. During
+verification, STST follows simple synchronous wrappers across indexed
+files. A wrapper may declare constants before its single return.
+Branches, arbitrary mutations, and dynamic calls are outside this analysis.
+The search stops after 16 wrapper steps or 128 module and symbol pairs
+per export lookup. An unresolved wrapper cannot satisfy the rule. An object
+with only `where` or `cursor` and `take` falls outside this example's
+property set. Unknown factories and ambiguous spreads can fail the rule.
+Omit `properties` to require the helper at every matching call.
+
+The optional `reuse/duplicate-logic` warning compares arithmetic structure
+with simple returns from exported functions in other files. Renamed
+variables can match. For two variables and integer constants, STST also
+compares the coefficients of `1`, `x`, `y`, and `x*y`. For example,
+`(page - 1) * size` matches `page * size - size`. This heuristic cannot
+prove equivalent behavior under JavaScript coercion or rounding.
+Only an explicit policy can block verification for utility reuse.
+
+### Find a function before you edit
+
+Run `stst context --utility paginate` to search by name or path.
+Use `stst context --utility function` to list up to 12 functions.
+STST lists likely pure functions first, then ranks each group by
+distinct importing files. Each row includes parameters, the definition
+path, and one example importer when available. STST follows named
+re-exports and `export *` through local barrels. It counts named and
+default imports and static namespace member accesses. Type-only imports
+and ambiguous star exports receive no credit.
+
+`[likely pure]` indicates a single return built from parameters and numeric
+literals, including simple object results. Calls, captured variables,
+and writes disqualify a candidate. `[reuse]` marks a candidate imported
+by at least two files. The JSON fields are `pure_candidate` and
+`recommended`. These are suggestions, not team policy.
+
+STST reads source contents to invalidate changed entries. It caches
+the index under `.git/stst-context` or `.stst-cache` when there is no
+Git directory. Verification reads fresh sources. To repeat the scale
+test from this repository, run the following command.
+
+```sh
+cargo test --locked --test workflow five_thousand_consumers -- --ignored
+cargo build --release --locked
+node benches/reuse.cjs target/release/stst
+```
+
+The benchmark times seven CLI runs per case on 5,005 generated TypeScript
+files. It checks the import counts, cache hits, exit codes, and exact
+findings. The empty-index case clears the STST index only. The operating
+system may still cache source files.

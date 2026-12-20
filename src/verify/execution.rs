@@ -58,7 +58,10 @@ pub(super) fn capture(
 }
 fn invoke(c: &Check) -> std::io::Result<Value> {
     let start = Instant::now();
-    let (status, bytes) = capture(command(&c.command, c), c.timeout())?;
+    let mut cmd = command(&c.command, c);
+    let mut log = tempfile::tempfile()?;
+    cmd.stderr(log.try_clone()?);
+    let (status, bytes) = capture(cmd, c.timeout())?;
     let count = if c.baseline.is_some() && bytes.len() <= 65536 {
         serde_json::from_slice::<Value>(&bytes)
             .ok()
@@ -78,7 +81,24 @@ fn invoke(c: &Check) -> std::io::Result<Value> {
             "incomplete" => "check exit or evidence invalid, inspect the command contract",
             _ => "check failed or exceeded baseline, fix the reported violations",
         });
-        eprintln!("{}", String::from_utf8_lossy(&bytes))
+        log.rewind()?;
+        let mut diagnostic = Vec::new();
+        log.take(65536).read_to_end(&mut diagnostic)?;
+        diagnostic.push(b'\n');
+        diagnostic.extend(bytes);
+        let text = String::from_utf8_lossy(&diagnostic);
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        if let Some(line) = lines
+            .clone()
+            .find(|l| {
+                ["error", "failed", "panicked"]
+                    .iter()
+                    .any(|key| l.to_ascii_lowercase().contains(key))
+            })
+            .or_else(|| lines.next_back())
+        {
+            row["detail"] = json!(line.chars().take(180).collect::<String>());
+        }
     }
     Ok(row)
 }

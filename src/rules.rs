@@ -30,6 +30,8 @@ fn valid_id(id: &str) -> bool {
 #[derive(Default, Deserialize)]
 #[serde(try_from = "Config")]
 pub struct Policy {
+    architecture: Vec<layers::Architecture>,
+    groups: BTreeMap<String, Group>,
     pub forbidden_literals: BTreeSet<String>,
     custom: Vec<Rule>,
     references: Vec<(GlobSet, Reference)>,
@@ -43,6 +45,7 @@ pub struct Policy {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
+    policy: BTreeMap<String, Group>,
     forbidden_literals: BTreeSet<String>,
     rule: Vec<Definition>,
     presets: Vec<String>,
@@ -54,6 +57,14 @@ struct Config {
     levels: BTreeMap<String, Level>,
     aliases: BTreeMap<String, String>,
     utilities: BTreeMap<String, Utility>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    title: String,
+    description: Option<String>,
+    rules: BTreeMap<String, Level>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -140,6 +151,7 @@ enum Kind {
     RequireDecorator,
     #[serde(alias = "pagination")]
     ObjectShape,
+    RequireUtility,
     ForbidCall,
     ForbidImport,
     PublicEntrypoint,
@@ -176,6 +188,17 @@ impl TryFrom<Config> for Policy {
     fn try_from(mut config: Config) -> Result<Self, String> {
         let mut ids = BTreeSet::from(RESERVED.map(String::from));
         ids.insert("architecture/no-cycles".into());
+        ids.insert("reuse/duplicate-logic".into());
+        for (name, group) in &config.policy {
+            if group.title.trim().is_empty() || group.rules.is_empty() {
+                return Err(format!("policy.{name} needs a title and rules"));
+            }
+            for (id, level) in &group.rules {
+                if config.levels.insert(id.clone(), *level).is_some() {
+                    return Err(format!("duplicate level for {id} in policy.{name}"));
+                }
+            }
+        }
         let mut references = vec![];
         for r in config.reference {
             if r.description.trim().is_empty()
@@ -188,7 +211,7 @@ impl TryFrom<Config> for Policy {
             references.push((globs(std::slice::from_ref(&r.scope))?, r));
         }
         let mut custom = Vec::new();
-        for arch in config.architecture {
+        for arch in config.architecture.iter().cloned() {
             config.rule.extend(arch.expand()?);
         }
         if !config.presets.is_empty() {
@@ -265,8 +288,17 @@ impl TryFrom<Config> for Policy {
                 return Err(format!("unknown rule {id}"));
             }
         }
+        if matches!(
+            config.levels.get("reuse/duplicate-logic"),
+            Some(Level::Error)
+        ) {
+            return Err("reuse/duplicate-logic is advisory, choose warn or off".into());
+        }
         let mut overrides = Vec::new();
         for row in config.overrides {
+            if row.levels.contains_key("reuse/duplicate-logic") {
+                return Err("reuse/duplicate-logic is a project level".into());
+            }
             if row.levels.contains_key("architecture/no-cycles") {
                 return Err("cycle checking is a graph-wide level".into());
             }
@@ -279,6 +311,8 @@ impl TryFrom<Config> for Policy {
             overrides.push((globs(&row.include)?, row));
         }
         Ok(Self {
+            architecture: config.architecture,
+            groups: config.policy,
             references,
             overrides,
             levels: config.levels,
@@ -297,6 +331,17 @@ impl Policy {
             .iter()
             .filter(move |(glob, r)| glob.is_match(path) && r.example != path)
             .map(|(_, r)| r)
+    }
+    pub(crate) fn needs_index(&self) -> bool {
+        self.cycles() || self.suggest_duplicates() || self.tracks_origins()
+    }
+    pub(crate) fn tracks_origins(&self) -> bool {
+        self.custom
+            .iter()
+            .any(|r| r.definition.kind == Kind::RequireUtility)
+    }
+    pub(crate) fn suggest_duplicates(&self) -> bool {
+        matches!(self.levels.get("reuse/duplicate-logic"), Some(Level::Warn))
     }
     pub(crate) fn cycles(&self) -> bool {
         self.levels
@@ -339,7 +384,47 @@ impl Policy {
             }
         })
     }
+    pub(crate) fn summary(&self, config: Option<&str>) -> serde_json::Value {
+        let mut architecture = Vec::new();
+        for rule in &self.custom {
+            let d = &rule.definition;
+            if matches!(
+                d.kind,
+                Kind::Boundary | Kind::PublicEntrypoint | Kind::IsolateFeatures
+            ) {
+                architecture.push(serde_json::json!({"id":d.id,"include":d.include,"reason":d.reason,"fix":d.fix,"source":d.origin,"severity":self.level(&d.id)}));
+            }
+        }
+        if self.cycles() {
+            architecture.push(serde_json::json!({"id":"architecture/no-cycles","severity":self.level("architecture/no-cycles"),"fix":"Break circular imports.","include":["**"]}));
+        }
+        serde_json::json!({
+            "architecture":{"layouts":self.architecture,"rules":architecture},
+            "convention":{"groups":self.groups,"rules":self.list_rules(config,false),"references":self.references.iter().map(|(_,r)|r).collect::<Vec<_>>()},
+            "declared":self.utilities
+        })
+    }
+
+    pub(crate) fn guidance(&self, id: &str) -> &str {
+        match id {
+            "no-explicit-any" => "Use a specific type or narrow unknown before use.",
+            "no-debugger" => "Remove debugger statements.",
+            "no-non-null-assertion" => "Check for null or undefined before use.",
+            "forbidden-literal" => "Replace literals forbidden by the team policy.",
+            "reuse/duplicate-logic" => "Check for an existing helper before repeating arithmetic.",
+            "architecture/no-cycles" => "Break circular imports.",
+            _ => self
+                .custom
+                .iter()
+                .find(|r| r.definition.id == id)
+                .map_or("", |r| r.definition.fix.as_str()),
+        }
+    }
+
     pub(crate) fn listing(&self, config: Option<&str>) -> Vec<String> {
+        self.list_rules(config, true)
+    }
+    fn list_rules(&self, config: Option<&str>, all: bool) -> Vec<String> {
         let mut rows = Vec::new();
         let mut add = |source: &str, id: &str| {
             let level = match self.level(id) {
@@ -361,11 +446,22 @@ impl Policy {
                 )
             }
         }
-        if self.cycles() {
+        if self.suggest_duplicates() {
+            add(config.unwrap_or("policy"), "reuse/duplicate-logic");
+        }
+        if all && self.cycles() {
             add("graph", "architecture/no-cycles")
         }
         for r in &self.custom {
             let d = &r.definition;
+            if !all
+                && matches!(
+                    d.kind,
+                    Kind::Boundary | Kind::PublicEntrypoint | Kind::IsolateFeatures
+                )
+            {
+                continue;
+            }
             add(d.origin.as_deref().or(config).unwrap_or("policy"), &d.id);
         }
         rows

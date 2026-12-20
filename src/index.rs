@@ -11,6 +11,7 @@ use std::{
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     hash: String,
+    symbols: symbols::Facts,
     edges: Vec<Edge>,
     findings: Vec<Finding>,
 }
@@ -75,10 +76,35 @@ pub(crate) fn check(
     changed: &[String],
 ) -> Result<Report, String> {
     let paths = crate::source_paths(inputs)?;
+    let (index, mut results, hits) = build(paths, policy, text, cache, false)?;
+    let selected = affected(&index, changed);
+    eprintln!(
+        "STST indexed {} files, reused {hits}, selected {}",
+        index.len(),
+        selected.len()
+    );
+    for (path, entry) in index {
+        if selected.contains(&path) {
+            results.push(Ok(entry.findings))
+        }
+    }
+    Ok(crate::report(results))
+}
+
+mod symbols;
+type Rows = Vec<Result<Vec<Finding>, String>>;
+fn build(
+    paths: BTreeSet<String>,
+    policy: &Policy,
+    text: &str,
+    cache: Option<&Path>,
+    context: bool,
+) -> Result<(Index, Rows, usize), String> {
     let mut salt = blake3::Hasher::new();
     let file = if let Some(dir) = cache {
         fs::create_dir_all(dir).map_err(io)?;
         let binary = fs::read(std::env::current_exe().map_err(io)?).map_err(io)?;
+        salt.update(&[context as u8]);
         salt.update(blake3::hash(&binary).as_bytes());
         salt.update(blake3::hash(text.as_bytes()).as_bytes());
         Some(dir.join("stst-index-v1.json"))
@@ -110,7 +136,7 @@ pub(crate) fn check(
             if let Some(hit) = old.get(path).filter(|e| e.hash == hash) {
                 return Ok((path.clone(), hit.clone(), true));
             }
-            analyze(path, &source, policy, hash).map(|entry| (path.clone(), entry, false))
+            analyze(path, &source, policy, hash, context).map(|entry| (path.clone(), entry, false))
         })
         .collect();
     let mut index = Index::new();
@@ -138,18 +164,35 @@ pub(crate) fn check(
     if policy.cycles() {
         cycles::check(&mut index, policy);
     }
-    let selected = affected(&index, changed);
-    eprintln!(
-        "STST indexed {} files, reused {hits}, selected {}",
-        index.len(),
-        selected.len()
-    );
-    for (path, entry) in index {
-        if selected.contains(&path) {
-            results.push(Ok(entry.findings))
-        }
+    if policy.tracks_origins() {
+        symbols::resolve_traces(&mut index);
     }
-    Ok(crate::report(results))
+    if policy.suggest_duplicates() {
+        symbols::suggest(&mut index);
+    }
+    Ok((index, results, hits))
+}
+
+pub(crate) fn project(
+    policy: &Policy,
+    text: &str,
+    context: bool,
+    query: &str,
+) -> Result<(Report, serde_json::Value), String> {
+    let paths = crate::git::project_sources()?;
+    let cache = if Path::new(".git").is_dir() {
+        Path::new(".git/stst-context")
+    } else {
+        Path::new(".stst-cache")
+    };
+    let (index, mut results, hits) = build(paths, policy, text, context.then_some(cache), context)?;
+    let overview = if context {
+        symbols::overview(&index, query, hits)
+    } else {
+        serde_json::Value::Null
+    };
+    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
+    Ok((crate::report(results), overview))
 }
 
 mod cycles;
@@ -161,7 +204,13 @@ struct Edge {
     column: usize,
 }
 
-fn analyze(path: &str, source: &str, policy: &Policy, hash: String) -> Result<Entry, String> {
+fn analyze(
+    path: &str,
+    source: &str,
+    policy: &Policy,
+    hash: String,
+    context: bool,
+) -> Result<Entry, String> {
     lint::analyze(path, source, |ctx| {
         let mut position = lint::Position::default();
         let mut edges = Vec::new();
@@ -187,10 +236,16 @@ fn analyze(path: &str, source: &str, policy: &Policy, hash: String) -> Result<En
                 column,
             });
         }
+        let findings = lint::evaluate(ctx, path, policy)?;
         Ok(Entry {
             hash,
+            symbols: if context || policy.suggest_duplicates() || policy.tracks_origins() {
+                symbols::collect(ctx, policy, &findings)
+            } else {
+                Default::default()
+            },
             edges,
-            findings: lint::evaluate(ctx, path, policy)?,
+            findings,
         })
     })
 }
@@ -201,7 +256,7 @@ pub(crate) fn staged(files: &[crate::File], policy: &Policy) -> Report {
         .map(|file| {
             let source =
                 std::str::from_utf8(&file.bytes).map_err(|e| format!("{}: {e}", file.path))?;
-            analyze(&file.path, source, policy, String::new())
+            analyze(&file.path, source, policy, String::new(), false)
                 .map(|entry| (file.path.clone(), entry))
         })
         .collect();
@@ -216,6 +271,12 @@ pub(crate) fn staged(files: &[crate::File], policy: &Policy) -> Report {
         }
     }
     cycles::check(&mut index, policy);
+    if policy.tracks_origins() {
+        symbols::resolve_traces(&mut index);
+    }
+    if policy.suggest_duplicates() {
+        symbols::suggest(&mut index);
+    }
     results.extend(index.into_values().map(|entry| Ok(entry.findings)));
     crate::report(results)
 }
