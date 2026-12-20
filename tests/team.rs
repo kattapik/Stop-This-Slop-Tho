@@ -105,6 +105,22 @@ fn context_and_staged_levels() {
             .any(|r| r["id"] == "reuse/pagination"
                 && r["fix"].as_str().unwrap().contains("src/products/list.ts"))
     );
+    for (id, preset) in [
+        ("clean/comment", "clean"),
+        ("nestjs/zod-dto", "nestjs"),
+        ("react/imported-call", "react"),
+    ] {
+        let rule = v["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap();
+        assert_eq!(
+            rule["source"], preset,
+            "use the {preset} preset for {id} in examples/team.toml"
+        );
+    }
     let dir = cli(root, &["context", "src", "--config", "policy.toml"], 0);
     assert_eq!(dir["representative_files"][0]["path"], "src/item.ts");
     let args = ["lint", "src", "--config", "policy.toml"];

@@ -188,13 +188,17 @@ impl TryFrom<Config> for Policy {
             config.rule.extend(arch.expand()?);
         }
         if !config.presets.is_empty() {
-            let mut catalog: BTreeMap<String, Config> =
-                toml::from_str(include_str!("../examples/legacy.toml"))
-                    .map_err(|e| e.to_string())?;
+            let mut catalog = BTreeMap::from([
+                ("clean", include_str!("../examples/presets/clean.toml")),
+                ("nestjs", include_str!("../examples/presets/nestjs.toml")),
+                ("react", include_str!("../examples/presets/react.toml")),
+            ]);
             for name in config.presets {
-                let pack = catalog
-                    .remove(&name)
+                let text = catalog
+                    .remove(name.as_str())
                     .ok_or_else(|| format!("unknown or repeated preset {name}"))?;
+                let pack: Config =
+                    toml::from_str(text).map_err(|e| format!("preset {name}: {e}"))?;
                 for mut d in pack.rule {
                     d.origin = Some(name.clone());
                     config.rule.push(d);
