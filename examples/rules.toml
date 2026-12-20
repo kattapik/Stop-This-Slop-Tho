@@ -1,0 +1,15 @@
+[[rule]]
+id = "team/no-direct-http"
+kind = "global"
+pattern = '^fetch$'
+include = ['src/**/*.ts']
+exclude = ['**/*.service.ts', '**/*.spec.ts']
+reason = "Direct requests skip the shared HTTP client."
+fix = "Call the service that owns this request."
+
+[[rule]]
+id = "team/no-inline-mode"
+kind = "string-property"
+pattern = '^mode$'
+reason = "An inline mode can drift from the supported values."
+fix = "Use a named constant from the mode module."

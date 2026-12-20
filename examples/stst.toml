@@ -1,0 +1,22 @@
+extends = ["presets/services.toml"]
+
+[[override]]
+include = ["src/legacy/**"]
+[override.levels]
+"team/http" = "warn"
+
+[[override]]
+include = ["src/legacy/mock.service.ts"]
+[override.levels]
+"team/http" = "off"
+
+[[architecture]]
+scope = "src/payment"
+
+[architecture.layers]
+domain = ["domain/**", "entities/**", "value-objects/**"]
+data = ["data/**", "storage/**"]
+
+[architecture.dependencies]
+domain = []
+data = ["domain"]

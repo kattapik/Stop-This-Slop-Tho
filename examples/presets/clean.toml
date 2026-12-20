@@ -1,0 +1,6 @@
+[[rule]]
+id="clean/comment"
+kind="comment"
+pattern='.*'
+reason="This scope prohibits comments."
+fix="Express the intent through names and small functions."

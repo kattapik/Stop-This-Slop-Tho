@@ -1,0 +1,7 @@
+[[rule]]
+id = "team/http"
+kind = "forbid-import"
+from = "axios"
+include = ["src/**/*.service.ts"]
+severity = "error"
+fix = "Call the feature API client."

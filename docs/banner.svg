@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="284" viewBox="0 0 1200 284" role="img" aria-labelledby="title">
+  <title id="title">STST &#8212; Stop This Slop Tho</title>
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.2" fill="#374342"/>
+    </pattern>
+    <path id="s" d="M96 0H18L0 18V68H66V86H0V114H78L96 96V46H30V28H96Z"/>
+    <path id="t" d="M0 0H96V28H63V114H33V28H0Z"/>
+  </defs>
+  <rect width="1200" height="284" rx="20" fill="#10171b"/>
+  <rect width="1200" height="284" rx="20" fill="url(#dots)"/>
+  <g transform="translate(92 50) skewX(-10)" fill="#c4ff68">
+    <use href="#s"/><use href="#t" x="108"/><use href="#s" x="216"/><use href="#t" x="324"/>
+  </g>
+  <text x="72" y="228" font-family="monospace" font-size="30" font-weight="bold" letter-spacing="5" fill="#f4f8f7">STOP THIS SLOP THO</text>
+  <g fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#718384" d="M670 142H1130M754 142L818 78H920L984 142"/>
+    <g fill="#10171b" stroke="#b1c3c4">
+      <circle cx="700" cy="142" r="13"/><circle cx="854" cy="78" r="13"/><circle cx="854" cy="142" r="13"/>
+    </g>
+    <circle cx="1038" cy="142" r="54" fill="#10171b" stroke="#c4ff68"/>
+    <path d="M1014 142l16 16 33-35" stroke="#c4ff68" stroke-width="10"/>
+  </g>
+</svg>

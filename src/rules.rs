@@ -1,0 +1,556 @@
+use crate::{Context, Diagnostic};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use oxc_ast::{AstKind, ast::Expression};
+use oxc_span::GetSpan;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+mod definition;
+mod checks;
+mod layers;
+pub(crate) mod patterns;
+use std::collections::BTreeSet;
+
+pub type NativeRule = fn(&Context<'_>, &mut Vec<Diagnostic>);
+const RESERVED: [&str; 4] = [
+    "no-explicit-any",
+    "no-debugger",
+    "no-non-null-assertion",
+    "forbidden-literal",
+];
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./@".contains(&b))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(try_from = "Config")]
+pub struct Policy {
+    pub forbidden_literals: BTreeSet<String>,
+    custom: Vec<Rule>,
+    references: Vec<(GlobSet,Reference)>,
+    overrides: Vec<(GlobSet, Override)>,
+    levels: BTreeMap<String, Level>,
+    pub(crate) aliases: BTreeMap<String, String>,
+    utilities: BTreeMap<String, Utility>,
+    native: Vec<(Vec<String>, NativeRule)>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Config {
+    forbidden_literals: BTreeSet<String>,
+    rule: Vec<Definition>,
+    presets: Vec<String>,
+    architecture: Vec<layers::Architecture>,
+    reference:Vec<Reference>,
+    #[serde(rename = "override")]
+    overrides: Vec<Override>,
+    scopes: BTreeMap<String, Vec<String>>,
+    levels: BTreeMap<String, Level>,
+    aliases: BTreeMap<String, String>,
+    utilities: BTreeMap<String, Utility>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    scope:String,
+    example:String,
+    description:String,
+    origin:Option<String>,
+}
+
+#[derive(Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+struct Override {
+    include: Vec<String>,
+    levels: BTreeMap<String, Level>,
+    origin: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Utility {
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    symbol: Option<String>,
+    import: String,
+    #[serde(default)]
+    example: String,
+}
+
+#[derive(Default, Deserialize, Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Level {
+    #[default]
+    Error,
+    Warn,
+    Off,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Definition {
+    #[serde(default, alias = "recommend")]
+    utility: Option<String>,
+    origin: Option<String>,
+    severity: Option<Level>,
+    from: Option<String>,
+    symbol: Option<String>,
+    target: Option<String>,
+    argument_from: Option<String>,
+    #[serde(default)]
+    argument_symbols: Vec<String>,
+    #[serde(default)]
+    properties: Vec<String>,
+    id: String,
+    kind: Kind,
+    #[serde(default)]
+    pattern: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    fix: String,
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Kind {
+    Call,
+    New,
+    Import,
+    Literal,
+    Template,
+    StringProperty,
+    Global,
+    Comment,
+    Boundary,
+    ImportedCall,
+    RequireExtends,
+    RequireDecorator,
+    #[serde(alias = "pagination")]
+    ObjectShape,
+    ForbidCall,
+    ForbidImport,
+    PublicEntrypoint,
+    IsolateFeatures,
+    SelfAssertion,
+    MockSubject,
+}
+
+struct Rule {
+    definition: Definition,
+    pattern: Regex,
+    include: GlobSet,
+    exclude: GlobSet,
+}
+
+fn globs(values: &[String]) -> Result<GlobSet, String> {
+    let mut set = GlobSetBuilder::new();
+    for value in values {
+        if value.trim().is_empty() {
+            return Err("empty path glob".into());
+        }
+        set.add(
+            GlobBuilder::new(value)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    set.build().map_err(|e| e.to_string())
+}
+
+impl TryFrom<Config> for Policy {
+    type Error = String;
+    fn try_from(mut config: Config) -> Result<Self, String> {
+        let mut ids = BTreeSet::from(RESERVED.map(String::from));
+        ids.insert("architecture/no-cycles".into());
+        let mut references=vec![];
+        for r in config.reference {
+            if r.description.trim().is_empty() || r.example.contains([':', '\\']) || r.example.split('/').any(|s|matches!(s,""|"."|"..")) || !crate::supported(Path::new(&r.example)){
+                return Err("reference needs a relative JS/TS example and description".into());
+            }
+            references.push((globs(std::slice::from_ref(&r.scope))?,r));
+        }
+        let mut custom = Vec::new();
+        for arch in config.architecture {
+            config.rule.extend(arch.expand()?);
+        }
+        if !config.presets.is_empty() {
+            let mut catalog: BTreeMap<String, Config> =
+                toml::from_str(include_str!("../examples/legacy.toml"))
+                    .map_err(|e| e.to_string())?;
+            for name in config.presets {
+                let pack = catalog
+                    .remove(&name)
+                    .ok_or_else(|| format!("unknown or repeated preset {name}"))?;
+                for mut d in pack.rule {
+                    d.origin = Some(name.clone());
+                    config.rule.push(d);
+                }
+            }
+        }
+        if config.aliases.iter().any(|(k, v)| {
+            k.is_empty()
+                || v.is_empty()
+                || !k.ends_with('/')
+                || !v.ends_with('/')
+                || v.starts_with('/')
+                || v.contains("..")
+        }) {
+            return Err("aliases need a prefix and relative target ending in /".into());
+        }
+        for mut definition in config.rule {
+            definition.prepare()?;
+            if let Some(level) = definition.severity {
+                config.levels.entry(definition.id.clone()).or_insert(level);
+            }
+            if let Some(scope) = config.scopes.remove(&definition.id) {
+                if scope.is_empty() || !definition.include.is_empty() {
+                    return Err(format!("{}: define one nonempty scope", definition.id));
+                }
+                definition.include = scope;
+            }
+            if let Some(name) = &definition.utility {
+                let u = config
+                    .utilities
+                    .get(name)
+                    .ok_or_else(|| format!("unknown utility {name}"))?;
+                definition.fix.push_str(&format!(" Use {}.", u.import));
+                if !u.example.is_empty() {
+                    definition.fix.push_str(&format!(" See {}.", u.example));
+                }
+            }
+            let id = &definition.id;
+            if !valid_id(id) || !ids.insert(id.clone()) {
+                return Err(format!("invalid, reserved or repeated rule id {id:?}"));
+            }
+            if [&definition.pattern, &definition.reason, &definition.fix]
+                .iter()
+                .any(|s| s.trim().is_empty())
+            {
+                return Err(format!("{id}: pattern, reason and fix must be non-empty"));
+            }
+            custom.push(Rule {
+                pattern: Regex::new(&definition.pattern).map_err(|e| format!("{id}: {e}"))?,
+                include: globs(&definition.include)?,
+                exclude: globs(&definition.exclude)?,
+                definition,
+            });
+        }
+        if let Some(id) = config.scopes.keys().next() {
+            return Err(format!("unknown scoped rule {id}"));
+        }
+        for id in config.levels.keys() {
+            if !ids.contains(id) {
+                return Err(format!("unknown rule {id}"));
+            }
+        }
+        let mut overrides = Vec::new();
+        for row in config.overrides {
+            if row.levels.contains_key("architecture/no-cycles"){return Err("cycle checking is a graph-wide level".into())}
+            if row.include.is_empty()
+                || row.levels.is_empty()
+                || row.levels.keys().any(|k| !ids.contains(k))
+            {
+                return Err("override requires paths and known rules".into());
+            }
+            overrides.push((globs(&row.include)?, row));
+        }
+        Ok(Self {
+            references,
+            overrides,
+            levels: config.levels,
+            aliases: config.aliases,
+            utilities: config.utilities,
+            forbidden_literals: config.forbidden_literals,
+            custom,
+            native: Vec::new(),
+        })
+    }
+}
+
+impl Policy {
+    fn references_for<'a>(&'a self,path:&'a str)->impl Iterator<Item=&'a Reference>{
+        self.references.iter().filter(move |(glob,r)|glob.is_match(path)&&r.example!=path).map(|(_,r)|r)
+    }
+    pub(crate) fn cycles(&self)->bool{
+        self.levels.get("architecture/no-cycles").is_some_and(|l|*l!=Level::Off)
+    }
+    fn scoped<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Rule> {
+        self.custom.iter().filter(move |r| {
+            (r.include.is_empty() || r.include.is_match(path)) && !r.exclude.is_match(path)
+        })
+    }
+    fn effective(&self, id: &str, path: &str) -> (Level, Option<&Override>) {
+        self.overrides
+            .iter()
+            .rev()
+            .find_map(|(glob, row)| {
+                let level = row.levels.get(id)?;
+                glob.is_match(path).then_some((*level, Some(row)))
+            })
+            .unwrap_or((self.level(id), None))
+    }
+    fn level(&self, id: &str) -> Level {
+        self.levels.get(id).copied().unwrap_or_default()
+    }
+    pub(crate) fn apply_levels(&self, items: &mut Vec<crate::Finding>) {
+        items.retain_mut(|f| {
+            match self
+                .effective(&f.rule, f.path.replace('\\', "/").trim_start_matches("./"))
+                .0
+            {
+                Level::Error => true,
+                Level::Off => false,
+                Level::Warn => {
+                    f.severity = Some("warn".into());
+                    true
+                }
+            }
+        })
+    }
+    pub(crate) fn listing(&self, config: Option<&str>) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut add = |source: &str, id: &str| {
+            let level = match self.level(id) {
+                Level::Error => "error",
+                Level::Warn => "warn",
+                Level::Off => "off",
+            };
+            rows.push(format!("{source}  {id}  {level}"));
+        };
+        for id in RESERVED {
+            if id != "forbidden-literal" || !self.forbidden_literals.is_empty() {
+                add(
+                    if id == "forbidden-literal" {
+                        config.unwrap_or("built-in")
+                    } else {
+                        "built-in"
+                    },
+                    id,
+                )
+            }
+        }
+        if self.cycles(){add("graph","architecture/no-cycles")}
+        for r in &self.custom {
+            let d = &r.definition;
+            add(d.origin.as_deref().or(config).unwrap_or("policy"), &d.id);
+        }
+        rows
+    }
+    pub(crate) fn describe(
+        &self,
+        path: &str,
+        config: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let mut v = self.explain(path, config)?;
+        v["rules"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|r| r["severity"] != "off");
+        Ok(v)
+    }
+    pub(crate) fn explain(
+        &self,
+        path: &str,
+        config: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./");
+        if path.is_empty()
+            || Path::new(path).is_absolute()
+            || path.split('/').any(|v| matches!(v, ".." | "."))
+        {
+            return Err("context expects a normalized repository-relative path".into());
+        }
+        let mut rules: Vec<_> = RESERVED
+            .iter()
+            .filter(|id| {
+                **id != "forbidden-literal" || !self.forbidden_literals.is_empty()
+            })
+            .map(|id| json!({"id":id,"severity":self.effective(id,path).0,"override":self.effective(id,path).1,"source":"built-in"}))
+            .collect();
+        for (ids, _) in &self.native {
+            for id in ids {
+                rules.push(json!({"id":id,"severity":"error","source":"native"}))
+            }
+        }
+        if self.cycles(){rules.push(json!({"id":"architecture/no-cycles","severity":self.level("architecture/no-cycles"),"source":config.unwrap_or("graph")}))}
+        for r in self.scoped(path) {
+            let d = &r.definition;
+            rules.push(json!({
+                "id":d.id,"severity":self.effective(&d.id,path).0,"override":self.effective(&d.id,path).1,"source":d.origin.as_deref().or(config),
+                "reason":d.reason,"fix":d.fix,"pattern":d.pattern,"utility":d.utility,
+                "include":d.include,"exclude":d.exclude,"from":d.from,"symbol":d.symbol,"properties":d.properties,"kind":d.kind,"argument_from":d.argument_from,"argument_symbols":d.argument_symbols
+            }));
+        }
+        Ok(
+            json!({"path":path,"config":config,"rules":rules,"utilities":self.utilities,"aliases":self.aliases,"references":self.references_for(path).collect::<Vec<_>>()}),
+        )
+    }
+    pub fn configured_ids(&self) -> impl Iterator<Item = &str> {
+        self.custom.iter().map(|r| r.definition.id.as_str())
+    }
+
+    pub fn add_rule(&mut self, id: &str, check: NativeRule) -> Result<(), String> {
+        self.add_pack(&[id], check)
+    }
+
+    pub fn add_pack(&mut self, ids: &[&str], check: NativeRule) -> Result<(), String> {
+        if ids.is_empty() {
+            return Err("a native pack must declare its rule IDs".into());
+        }
+        let mut seen: BTreeSet<_> = RESERVED
+            .into_iter()
+            .chain(self.configured_ids())
+            .chain(
+                self.native
+                    .iter()
+                    .flat_map(|(ids, _)| ids.iter().map(String::as_str)),
+            )
+            .collect();
+        for &id in ids {
+            if !valid_id(id) || !seen.insert(id) {
+                return Err(format!("invalid, reserved or repeated rule id {id:?}"));
+            }
+        }
+        self.native
+            .push((ids.iter().map(|id| id.to_string()).collect(), check));
+        Ok(())
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        ctx: &Context<'_>,
+        out: &mut Vec<Diagnostic>,
+    ) -> Result<(), String> {
+        let active: Vec<_> = self
+            .scoped(ctx.path)
+            .filter(|r| self.effective(&r.definition.id, ctx.path).0 != Level::Off)
+            .collect();
+        for r in active.iter().filter(|r| r.definition.kind == Kind::Comment) {
+            let d = &r.definition;
+            for c in ctx.semantic.comments() {
+                if r.pattern.is_match(c.span.source_text(ctx.source)) {
+                    out.push(Diagnostic::new(&d.id, c.span.start, &d.reason, &d.fix));
+                }
+            }
+        }
+        for node in ctx.semantic.nodes().iter() {
+            let kind = node.kind();
+            match kind {
+                AstKind::TSAnyKeyword(n) => out.push(Diagnostic::new(
+                    "no-explicit-any",
+                    n.span.start,
+                    "The explicit any type disables type checking for this value.",
+                    "Use a specific type or narrow unknown before use.",
+                )),
+                AstKind::DebuggerStatement(n) => out.push(Diagnostic::new(
+                    "no-debugger",
+                    n.span.start,
+                    "A debugger statement can pause execution.",
+                    "Remove the debugger statement.",
+                )),
+                AstKind::TSNonNullExpression(n) => out.push(Diagnostic::new(
+                    "no-non-null-assertion",
+                    n.span.end - 1,
+                    "A non-null assertion bypasses the compiler's null check.",
+                    "Check for null or undefined before using the value.",
+                )),
+                AstKind::StringLiteral(n)
+                    if n.value
+                        .as_str()
+                        .is_some_and(|s| self.forbidden_literals.contains(s)) =>
+                {
+                    out.push(Diagnostic::new(
+                        "forbidden-literal",
+                        n.span.start,
+                        "The policy forbids this string literal.",
+                        "Replace it with an allowed value.",
+                    ))
+                }
+                _ => {}
+            }
+            if active.is_empty() {
+                continue;
+            }
+            let simple = subject(kind, ctx);
+            for rule in &active {
+                let d = &rule.definition;
+                let offset = if let Some((target, text, pos)) = simple
+                    && d.kind == target
+                    && rule.pattern.is_match(text)
+                {
+                    pos
+                } else if patterns::matches(ctx, rule, &self.aliases, kind) {
+                    kind.span().start
+                } else {
+                    continue;
+                };
+                out.push(Diagnostic::new(&d.id, offset, &d.reason, &d.fix));
+            }
+        }
+        if let Some(reference)=self.references_for(ctx.path).next(){
+            for item in out.iter_mut(){item.suggest_example(&reference.example);}
+        }
+        let mut emitted = Vec::new();
+        for (ids, check) in &self.native {
+            check(ctx, &mut emitted);
+            if let Some(item) = emitted.iter().find(|item| !ids.contains(&item.rule)) {
+                return Err(format!(
+                    "{}: native rule emitted an undeclared ID {:?}",
+                    ctx.path, item.rule
+                ));
+            }
+            out.append(&mut emitted);
+        }
+        Ok(())
+    }
+}
+
+fn subject<'a>(kind: AstKind<'a>, ctx: &Context<'a>) -> Option<(Kind, &'a str, u32)> {
+    Some(match kind {
+        AstKind::StringLiteral(n) => (Kind::Literal, n.value.as_str()?, n.span.start),
+        AstKind::TemplateElement(n) => (Kind::Template, n.value.raw.as_str(), n.span.start),
+        AstKind::ImportDeclaration(n) => (Kind::Import, n.source.value.as_str()?, n.span.start),
+        AstKind::CallExpression(n) => (
+            Kind::Call,
+            n.callee.span().source_text(ctx.source),
+            n.span.start,
+        ),
+        AstKind::NewExpression(n) => (
+            Kind::New,
+            n.callee.span().source_text(ctx.source),
+            n.span.start,
+        ),
+        AstKind::ObjectProperty(n)
+            if matches!(n.value.without_parentheses(), Expression::StringLiteral(_)) =>
+        {
+            let key = match &n.key {
+                oxc_ast::ast::PropertyKey::StaticIdentifier(k) => k.name.as_str(),
+                oxc_ast::ast::PropertyKey::StaticStringLiteral(k) => k.value.as_str()?,
+                _ => return None,
+            };
+            (Kind::StringProperty, key, n.value.span().start)
+        }
+        AstKind::IdentifierReference(n)
+            if ctx.semantic.is_unresolved_reference(n.node_id.get()) =>
+        {
+            (Kind::Global, n.name.as_str(), n.span.start)
+        }
+        _ => return None,
+    })
+}

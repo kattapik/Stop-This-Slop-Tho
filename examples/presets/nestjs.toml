@@ -1,0 +1,10 @@
+[[rule]]
+id="nestjs/zod-dto"
+kind="require-extends"
+from="nestjs-zod"
+symbol="createZodDto"
+argument_from="zod"
+argument_symbols=["z.object","object"]
+pattern='Dto$'
+reason="DTO classes must derive from a Zod schema."
+fix="Extend createZodDto(schema) using a local z.object definition."

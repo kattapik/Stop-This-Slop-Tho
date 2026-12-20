@@ -1,0 +1,87 @@
+﻿
+
+[levels]
+"clean/comment" = "warn"
+"reuse/pagination" = "warn"
+
+[aliases]
+"@/" = "src/"
+
+[utilities.paginate]
+import = "import { paginate } from '@/shared/pagination'"
+example = "src/products/list.ts"
+
+[[rule]]
+id = "architecture/payment"
+include = ["src/payment/domain/**"]
+kind = "boundary"
+pattern = '^src/payment/(infrastructure|adapters)/'
+reason = "Payment domain code depends on an adapter."
+fix = "Depend on the payment port and inject the adapter."
+
+[[rule]]
+id = "architecture/features"
+include = ["src/features/orders/**"]
+kind = "boundary"
+pattern = '^src/features/catalog/internal/'
+reason = "Catalog internals are private."
+fix = "Use the catalog entry point."
+
+[[rule]]
+id = "api/use-client"
+include = ["src/**/*.service.ts"]
+kind = "imported-call"
+pattern = '^axios#(get|post|put|patch|delete|default)$'
+reason = "The service bypasses the API client."
+fix = "Use a named API function from the owning feature."
+
+[[rule]]
+id = "api/no-fetch"
+include = ["src/**/*.service.ts"]
+kind = "global"
+pattern = '^fetch$'
+reason = "Service code must use the shared API."
+fix = "Call the named client function."
+
+[[rule]]
+id = "reuse/pagination"
+include = ["src/**"]
+exclude = ["src/shared/**"]
+kind = "object-shape"
+properties = ["skip","take"]
+utility = "paginate"
+reason = "Inline query options may duplicate pagination."
+fix = "Check whether the shared helper covers this query."
+
+[[rule]]
+id = "utilities/no-clock"
+kind = "call"
+include = ["src/shared/pure/**"]
+pattern = '^Date\.now$'
+reason = "Reading the clock makes the output time-dependent."
+fix = "Pass the current time as a parameter."
+
+[[rule]]
+id="clean/comment"
+kind="comment"
+pattern='.*'
+reason="This scope prohibits comments."
+fix="Express the intent through names and small functions."
+
+[[rule]]
+id="nestjs/zod-dto"
+kind="require-extends"
+from="nestjs-zod"
+symbol="createZodDto"
+argument_from="zod"
+argument_symbols=["z.object","object"]
+pattern='Dto$'
+reason="DTO classes must derive from a Zod schema."
+fix="Extend createZodDto(schema) using a local z.object definition."
+
+[[rule]]
+id="react/imported-call"
+kind="imported-call"
+pattern='^react#useEffect$'
+reason="This scope prohibits React effects."
+fix="Derive values during render or use an event handler."

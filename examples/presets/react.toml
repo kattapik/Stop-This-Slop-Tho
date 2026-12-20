@@ -1,0 +1,6 @@
+[[rule]]
+id="react/imported-call"
+kind="imported-call"
+pattern='^react#useEffect$'
+reason="This scope prohibits React effects."
+fix="Derive values during render or use an event handler."

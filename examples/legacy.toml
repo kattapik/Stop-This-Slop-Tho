@@ -1,0 +1,25 @@
+[[clean.rule]]
+id="clean/comment"
+kind="comment"
+pattern='.*'
+reason="This scope prohibits comments."
+fix="Express the intent through names and small functions."
+
+[[react.rule]]
+id="react/imported-call"
+kind="imported-call"
+pattern='^react#useEffect$'
+reason="This scope prohibits React effects."
+fix="Derive values during render or use an event handler."
+
+[[nestjs.rule]]
+id="nestjs/zod-dto"
+kind="require-extends"
+from="nestjs-zod"
+symbol="createZodDto"
+argument_from="zod"
+argument_symbols=["z.object","object"]
+pattern='Dto$'
+reason="DTO classes must derive from a Zod schema."
+fix="Extend createZodDto(schema) using a local z.object definition."
+

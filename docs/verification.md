@@ -1,0 +1,124 @@
+# Verification contract
+
+Run these commands from the project root. Review the plan before executing
+it. A plan can run arbitrary programs with your privileges.
+
+```sh
+stst verify --json
+stst verify --config checks.toml --changed client/src/main.ts --json
+```
+
+The default file is `stst.toml`. A minimal plan for this repository follows.
+
+```toml
+jobs = 2
+
+[checks.rust]
+command = ["cargo", "test", "--locked"]
+inputs = ["src", "tests", "Cargo.toml", "Cargo.lock"]
+severity = "error"
+timeout_ms = 180000
+share = true
+```
+
+Each input is an existing file or directory under the workspace. Directories
+include every descendant. Keep generated outputs outside the input set.
+Include shared code, scripts, lockfiles and configuration for every consumer.
+Use `cwd` for the command directory. Input paths stay relative to the root.
+Use explicit executables and arguments. STST supplies no shell or package
+manager. Runner output can contain private information.
+
+The default run checks every enabled entry. Repeat `--changed` with the
+complete set of edited paths for local feedback. Unknown paths widen the
+run. A focused result never authorizes a merge. Use one job by default.
+Set jobs to one for shared mutable services. Only opt into sharing when
+installed tools and external state stay fixed. Keep sharing off for mutable
+fixtures. No result survives as a reusable cache across sequential runs.
+
+Exit 0 permits the requested scope. Exit 1 blocks on a check failure.
+Exit 2 means incomplete, including stale input, missing tools, invalid
+evidence or no enabled work. A warning stays visible. Off entries never
+count as passed. An ordinary command must return 0 for success, 1 for
+failure or another code for incomplete work. Wrap tools with other exit
+conventions in a project script. A zero exit only proves command success.
+
+## Policies and evidence
+
+| severity | Decision |
+| --- | --- |
+| error (default) | Exit 1 blocks the run |
+| warn | Exit 1 records a warning and permits the run |
+| off | Record off without starting the command |
+| ratchet | Require a nonnegative integer baseline and a measured count |
+
+For ratchet, use a separate ID for each package and rule. Exit 0 with
+`{"count":2}` on stdout to report two violations. Keep the JSON within
+64 KiB. A count above baseline fails. A smaller count produces a lower
+`next_baseline` for review. A maintainer must commit the reduction.
+This local comparison cannot authorize increases or enforce historical
+minima. Protect the plan in review. Agents must never raise their limits.
+
+Inspect `checks` by ID. A check includes its severity, input roots, program,
+working directory, snapshot digest and status. Completed commands also
+report exit code, elapsed milliseconds and whether the caller joined
+another process. The CLI prints JSON to stdout and sends tool diagnostics
+to stderr. Default timeout is 120000 ms. Timeout stops the direct child.
+Commands that start services must arrange their own cleanup.
+
+The BLAKE3 digest covers the working directory, executable path and STST
+version, check ID, plan path and contents, inherited environment, input
+paths and bytes. Installed tool binaries, remote services and Git metadata
+only participate if you declare their files. Directory traversal rejects
+symbolic links. Keep the user home directory private. STST keeps lock
+files and small receipts under `~/.stst/active`. Remove them only while
+all instances are idle. Each new owner truncates the previous receipt.
+Jobs limits apply per invocation, from 1 through 64.
+
+## Persistent feedback
+
+For a TypeScript leaf project with TypeScript installed locally, copy
+[the example adapter](../examples/typescript-session.cjs) to your root.
+Adjust the list of inputs to include every config and dependency source.
+
+```toml
+[checks.types]
+command = ["node", "node_modules/typescript/bin/tsc", "--noEmit", "-p", "tsconfig.app.json"]
+adapter = ["node", "typescript-session.cjs", "tsconfig.app.json"]
+inputs = ["src", "tsconfig.json", "tsconfig.app.json", "package-lock.json", "typescript-session.cjs"]
+```
+
+Start `stst session types`. Send `run` followed by a newline after each edit.
+Read one JSON line before sending the next request. EOF ends the session.
+The exit code reflects the last response. Preserve each response during
+TDD. Run `stst verify` separately for the final decision.
+
+STST starts the adapter once in the configured directory. It sends JSON
+lines with `id`, `check`, `snapshot` and `command`. Echo the numeric ID and
+snapshot with `status` set to pass, fail or incomplete. Include count for
+ratchet. Log to stderr. Missing or mismatched replies block verification.
+A session requires explicit requests. Raw watch output cannot serve as a
+reply. Validate the adapter against the normal command on your own fixtures.
+
+## Acceptance
+
+Run `cargo test --locked` and `cargo build --release --locked`.
+Run `target/release/stst verify --json` in this checkout. Expect a full
+pass for the Rust suite. [CLI tests](../tests/verification.rs) cover policy,
+timeouts, stale inputs, scheduling, selection, sharing and session replies.
+
+With Node installed, run `node benches/verification.cjs target/release/stst`
+(use `target/release/stst.exe` on Windows). The benchmark starts two CLI
+processes per pair. Round zero warms up. Five rounds reverse the order on
+alternate runs. Each pair must execute the synthetic command twice with
+sharing disabled and once with sharing enabled. The command waits 800 ms.
+This benchmark measures duplicate work. It cannot predict test suite latency.
+
+For a repository with a trusted root plan, prefer
+`stst verify --base HEAD --json` to [check integrity](integrity.md) before
+starting the configured commands. Use a pinned base commit in CI.
+
+## Team policy and focused work
+
+See [team policy](team-policy.md) for an ESLint or Oxlint plan alongside
+STST. A focused request skips checks with unrelated inputs. Protect
+intentional public shape changes with [consumer checks](integrity.md#verify-intentional-contract-changes).

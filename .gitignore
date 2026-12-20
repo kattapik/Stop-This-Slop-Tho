@@ -1,0 +1,7 @@
+/target/
+/.stst-cache/
+/.audit/
+/benches/eslint/node_modules/
+/benches/eslint/sample-*/
+/ARCHITECTURE.md
+/docs/development/
