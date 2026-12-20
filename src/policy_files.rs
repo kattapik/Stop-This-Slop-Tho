@@ -64,6 +64,7 @@ fn visit(
             .is_some_and(|n| n == "stst.toml")
     {
         for key in [
+            "ratchet",
             "suppressions",
             "checks",
             "defaults",
@@ -169,7 +170,8 @@ pub(crate) fn discover(
         if doc.keys().any(|k| {
             !matches!(
                 k.as_str(),
-                "suppressions"
+                "ratchet"
+                    | "suppressions"
                     | "checks"
                     | "defaults"
                     | "jobs"

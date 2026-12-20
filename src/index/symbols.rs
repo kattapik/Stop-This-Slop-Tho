@@ -349,26 +349,40 @@ pub(super) fn collect<'a>(ctx: &Context<'a>, policy: &Policy, findings: &[Findin
     facts
 }
 
-pub(super) fn overview(index: &Index, query: &str, hits: usize) -> Value {
+pub(super) fn overview(
+    index: &Index,
+    query: &str,
+    hits: usize,
+    scope: UtilityScope,
+    limit: usize,
+) -> Value {
     let users = graph::users(index);
+    let empty = graph::Consumers::default();
     let mut rows = vec![];
     let search = query.to_lowercase();
     for (path, e) in index {
+        if UtilityScope::for_path(path) != scope {
+            continue;
+        }
         let file = normalized(path);
         let stem = file.rsplit_once('.').unwrap().0;
         for f in &e.symbols.exports {
             if !f.name.to_lowercase().contains(&search) && !file.to_lowercase().contains(&search) {
                 continue;
             }
-            let empty = BTreeSet::new();
             let consumers = users
                 .get(&(stem.to_owned(), f.name.clone()))
                 .unwrap_or(&empty);
+            let scoped = match scope {
+                UtilityScope::Production => &consumers.production,
+                UtilityScope::Tests => &consumers.tests,
+            };
             rows.push((
-                std::cmp::Reverse(consumers.len()),
+                std::cmp::Reverse(scoped.len()),
                 file.clone(),
                 f,
-                consumers.first().copied(),
+                scoped.first().copied(),
+                consumers,
             ));
         }
     }
@@ -376,9 +390,22 @@ pub(super) fn overview(index: &Index, query: &str, hits: usize) -> Value {
         (!a.2.pure, &a.0, &a.1, &a.2.name).cmp(&(!b.2.pure, &b.0, &b.1, &b.2.name))
     });
     let total = rows.len();
-    let utilities=rows.into_iter().take(12).map(|(count,path,f,example)|{
-        json!({"name":f.name,"signature":f.signature,"path":path,"pure_candidate":f.pure,"recommended":f.pure && count.0>=2,"consumers":count.0,"example":example})
-    }).collect::<Vec<_>>();
+    let utilities = rows
+        .into_iter()
+        .take(limit)
+        .map(|(count, path, f, example, consumers)| {
+            json!({
+                "name": f.name,
+                "signature": f.signature,
+                "path": path,
+                "pure_candidate": f.pure,
+                "recommended": f.pure && count.0 >= 2,
+                "consumers": consumers.production.len(),
+                "test_consumers": consumers.tests.len(),
+                "example": example.map(normalized),
+            })
+        })
+        .collect::<Vec<_>>();
     json!({"utility":utilities,"index":{"files":index.len(),"reused":hits,"matches":total}})
 }
 
@@ -386,6 +413,9 @@ pub(super) fn suggest(index: &mut Index) {
     let mut known = BTreeMap::new();
     let users = graph::users(index);
     for (path, e) in index.iter() {
+        if is_test_path(path) {
+            continue;
+        }
         for f in e.symbols.exports.iter().filter(|f| f.pure) {
             if f.fingerprints.is_empty() {
                 continue;
@@ -393,7 +423,7 @@ pub(super) fn suggest(index: &mut Index) {
             let file = normalized(path);
             let count = users
                 .get(&(file.rsplit_once('.').unwrap().0.to_owned(), f.name.clone()))
-                .map_or(0, BTreeSet::len);
+                .map_or(0, |users| users.production.len());
             for k in &f.fingerprints {
                 if known.get(k).is_none_or(|(n, _, _)| *n < count) {
                     known.insert(k.clone(), (count, path.clone(), f.name.clone()));
@@ -402,6 +432,9 @@ pub(super) fn suggest(index: &mut Index) {
         }
     }
     for (path, e) in index.iter_mut() {
+        if is_test_path(path) {
+            continue;
+        }
         for (key, line, column) in &e.symbols.expressions {
             if let Some((_, origin, name)) = known.get(key)
                 && origin != path

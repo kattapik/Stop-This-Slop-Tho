@@ -137,6 +137,10 @@ duplicates and nested roots, even within the same layer.
 Run `stst explain src/payment/entities/order.ts --config examples/stst.toml`
 to see `architecture/src/payment/domain/data`. Adding more directories to
 either layer keeps this rule ID. Name every layer in the dependency table.
+Layouts inferred by `stst init` set `severity = "warn"` and
+`production_only = true`. Handwritten layouts default to errors and include
+tests. Review the inferred dependencies before enforcing them as errors.
+
 Repeat the architecture block for another
 module. A scope such as `src/features/*` applies across matching features.
 It does not isolate one feature from another. Only direct imports between
@@ -296,7 +300,10 @@ Only an explicit policy can block verification for utility reuse.
 ### Find a function before you edit
 
 Run `stst context --utility paginate` to search by name or path.
-Use `stst context --utility function` to list up to 12 functions.
+Use `stst context --utility function` to list up to 12 production functions.
+Use `stst context --utility --tests` for test helpers and fixtures. The JSON
+fields `consumers` and `test_consumers` count distinct production and test
+importers separately. Test callers do not raise a production recommendation.
 STST lists likely pure functions first, then ranks each group by
 distinct importing files. Each row includes parameters, the definition
 path, and one example importer when available. STST follows named
@@ -307,7 +314,7 @@ and ambiguous star exports receive no credit.
 `[likely pure]` indicates a single return built from parameters and numeric
 literals, including simple object results. Calls, captured variables,
 and writes disqualify a candidate. `[reuse]` marks a candidate imported
-by at least two files. The JSON fields are `pure_candidate` and
+by at least two production files. The JSON fields are `pure_candidate` and
 `recommended`. These are suggestions, not team policy.
 
 STST reads source contents to invalidate changed entries. It caches

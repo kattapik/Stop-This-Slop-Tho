@@ -5,6 +5,7 @@ mod graph;
 mod init;
 mod mutation;
 mod project;
+mod ratchet;
 mod session;
 mod snapshot;
 mod staged_cache;
@@ -94,6 +95,7 @@ fn parse_plan(text: &str) -> Result<Plan> {
     for key in [
         "policy",
         "suppressions",
+        "ratchet",
         "extends",
         "architecture",
         "reference",
@@ -297,7 +299,7 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
             result["integrity"] = json!({"base":commit,"status":"clear"});
         }
         if staged || !checks || code == 2 {
-            if (!automatic || !contracts.is_empty()) && !checks {
+            if (!contracts.is_empty() || !automatic && result.get("ratchet").is_none()) && !checks {
                 return Err("missing trusted checks in stst.toml".into());
             }
             if !contracts.is_empty() {
@@ -322,7 +324,9 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
     if let Some((native_code, mut v)) = native {
         code = code.max(native_code);
         result["status"] = json!(["pass", "fail", "incomplete"][code as usize]);
-        for key in ["checked", "policy", "findings", "errors", "baseline"] {
+        for key in [
+            "checked", "policy", "findings", "errors", "baseline", "ratchet",
+        ] {
             if let Some(value) = v.get_mut(key) {
                 result[key] = value.take();
             }
@@ -433,7 +437,22 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
         } else if args[0] == "verify" {
             project::brief(&v);
         } else if args[0] == "init" {
-            if let Some(text) = v["config"].as_str() {
+            if let Some(labels) = v["detected"].as_object() {
+                for (name, summary) in labels {
+                    let enabled = v["selected"].as_array().unwrap().iter().any(|s| s == name);
+                    eprintln!(
+                        "[{}] {name}  {}",
+                        if enabled { "x" } else { " " },
+                        summary.as_str().unwrap_or_default()
+                    );
+                }
+                if v["status"] == "preview" {
+                    eprintln!("Choose sections with stst init --base <names> (comma-separated).");
+                }
+            }
+            if v["status"] == "preview"
+                && let Some(text) = v["config"].as_str()
+            {
                 print!("{text}");
             }
             if v["status"] != "preview" {

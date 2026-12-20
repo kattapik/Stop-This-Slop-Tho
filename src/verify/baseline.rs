@@ -2,7 +2,7 @@ use super::*;
 use crate::{git, integrity, lint, policy_files};
 
 type Counts = BTreeMap<String, u64>;
-type Packages = BTreeMap<String, Counts>;
+use ratchet::Packages;
 
 fn directive_rules(text: &str) -> Vec<String> {
     let mut words = text.trim_end_matches("*/").split_whitespace();
@@ -36,19 +36,32 @@ fn count(path: &str, source: &str, policy: &crate::Policy) -> Result<Counts> {
     })
 }
 
+type SpannedPackages = BTreeMap<String, BTreeMap<String, toml::Spanned<u64>>>;
+
 #[derive(Deserialize)]
 struct Limits {
-    suppressions: BTreeMap<String, BTreeMap<String, toml::Spanned<u64>>>,
+    #[serde(default)]
+    suppressions: SpannedPackages,
+    #[serde(default)]
+    ratchet: SpannedPackages,
 }
 
-fn lower(text: &str, next: &Packages) -> Result<()> {
+fn lower(text: &str, suppressions: Option<&Packages>, ratchet: Option<&Packages>) -> Result<()> {
+    use std::io::Write;
+
     let limits: Limits = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut edits = vec![];
-    for (package, row) in limits.suppressions {
-        for (rule, value) in row {
-            let count = next[&package][&rule];
-            if count < *value.get_ref() {
-                edits.push((value.span(), count));
+    for (before, after) in [
+        (limits.suppressions, suppressions),
+        (limits.ratchet, ratchet),
+    ] {
+        let Some(after) = after else { continue };
+        for (package, row) in before {
+            for (rule, value) in row {
+                let count = after[&package][&rule];
+                if count < *value.get_ref() {
+                    edits.push((value.span(), count));
+                }
             }
         }
     }
@@ -58,34 +71,57 @@ fn lower(text: &str, next: &Packages) -> Result<()> {
         updated.replace_range(span, &count.to_string());
     }
     let path = "stst.toml";
+    let mut temporary = tempfile::NamedTempFile::new_in(".").map_err(|e| e.to_string())?;
+    temporary
+        .write_all(updated.as_bytes())
+        .map_err(|e| e.to_string())?;
+    temporary
+        .as_file()
+        .set_permissions(fs::metadata(path).map_err(|e| e.to_string())?.permissions())
+        .map_err(|e| e.to_string())?;
     if fs::read_to_string(path).as_deref().ok() != Some(text) {
         return Err("plan changed, retry baseline".into());
     }
-    fs::write(path, updated).map_err(|e| e.to_string())
+    temporary.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
-pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
-    let staged = args.iter().any(|s| s == "--staged");
-    let write = args.iter().any(|s| s == "--lower");
-    if (staged && write)
-        || args
-            .iter()
-            .any(|s| s != "--json" && s != "--staged" && s != "--lower")
-    {
-        return Err("expected baseline [--staged | --lower] [--json]".into());
-    }
-    let read = |p: &str| {
-        if staged {
-            git::staged_policy(Path::new("."), p)
+pub(super) struct Suppressions {
+    counts: Packages,
+    next_baseline: Packages,
+    pub findings: Vec<Value>,
+    pub increased: bool,
+}
+
+impl Suppressions {
+    pub fn json(&self, staged: bool, lowered: bool) -> Value {
+        let status = if self.findings.is_empty() || lowered {
+            "pass"
         } else {
-            fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))
-        }
-    };
-    let text = read("stst.toml")?;
-    let mut plan: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
-    let packages: Packages = plan
-        .remove("suppressions")
-        .ok_or("declare [suppressions.\"package/path\"] in stst.toml")?
+            "fail"
+        };
+        let findings: &[Value] = if lowered { &[] } else { &self.findings };
+        json!({
+            "version": 1,
+            "status": status,
+            "plan": "stst.toml",
+            "staged": staged,
+            "lowered": lowered,
+            "counts": self.counts,
+            "next_baseline": self.next_baseline,
+            "findings": findings
+        })
+    }
+}
+
+pub(super) fn suppressions(
+    text: &str,
+    doc: &toml::Table,
+    read: &(impl Fn(&str) -> Result<String> + Sync),
+    staged: bool,
+) -> Result<Suppressions> {
+    let packages: Packages = doc["suppressions"]
+        .clone()
         .try_into()
         .map_err(|e: toml::de::Error| e.to_string())?;
     if packages.is_empty() {
@@ -93,7 +129,7 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
     }
     let (policy, _, _) = policy_files::load("stst.toml", |p| {
         if p == "stst.toml" {
-            Ok(text.clone())
+            Ok(text.to_owned())
         } else {
             read(p)
         }
@@ -176,23 +212,108 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
         }
         observed.insert(package.clone(), totals);
     }
-    let lowered = write && !increased && !findings.is_empty();
-    if lowered {
-        lower(&text, &next)?;
-        findings.clear();
+    Ok(Suppressions {
+        counts: observed,
+        next_baseline: next,
+        findings,
+        increased,
+    })
+}
+
+pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
+    let staged = args.iter().any(|s| s == "--staged");
+    let write = args.iter().any(|s| s == "--lower");
+    if (staged && write)
+        || args
+            .iter()
+            .any(|s| s != "--json" && s != "--staged" && s != "--lower")
+    {
+        return Err("expected baseline [--staged | --lower] [--json]".into());
     }
-    let code = u8::from(!findings.is_empty());
-    Ok((
-        code,
-        json!({
-            "version": 1,
-            "status": if code==0{"pass"}else{"fail"},
-            "plan": "stst.toml",
-            "staged": staged,
-            "lowered": lowered,
-            "counts": observed,
-            "next_baseline": next,
-            "findings": findings
-        }),
-    ))
+    let read = |p: &str| {
+        if staged {
+            git::staged_policy(Path::new("."), p)
+        } else {
+            fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))
+        }
+    };
+    let text = read("stst.toml")?;
+    let doc: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
+    let limits = ratchet::parse(&doc)?;
+    let suppression = doc
+        .contains_key("suppressions")
+        .then(|| suppressions(&text, &doc, &read, staged))
+        .transpose()?;
+    if limits.is_none() && suppression.is_none() {
+        return Err(
+            r#"declare [ratchet."package/path"] or [suppressions."package/path"] in stst.toml"#
+                .into(),
+        );
+    }
+    let native = if let Some(limits) = limits {
+        if write && git::has_head()? && git::base_plan("HEAD").is_ok() {
+            integrity::validate_plan("HEAD", &text)?;
+        }
+        let config = if staged {
+            git::staged_config()?.0
+        } else {
+            policy_files::default_path()?
+        };
+        let mut report = project::load_report(
+            staged,
+            config,
+            |path| {
+                if path == "stst.toml" {
+                    Ok(text.clone())
+                } else {
+                    read(path)
+                }
+            },
+            true,
+        )?;
+        let evaluated = ratchet::evaluate(&mut report, &limits);
+        Some((report, evaluated))
+    } else {
+        None
+    };
+    let mut code = native
+        .as_ref()
+        .map_or(0, |(report, _)| project::report_code(report));
+    let wants_lower = native
+        .as_ref()
+        .is_some_and(|(_, evaluation)| evaluation.can_lower)
+        || suppression.as_ref().is_some_and(|s| !s.findings.is_empty());
+    let lowered =
+        write && wants_lower && code == 0 && !suppression.as_ref().is_some_and(|s| s.increased);
+    if lowered {
+        lower(
+            &text,
+            suppression.as_ref().map(|s| &s.next_baseline),
+            native.as_ref().map(|(_, e)| &e.next_baseline),
+        )?;
+    }
+    let mut value = if let Some(suppression) = suppression {
+        code = code.max(u8::from(!lowered && !suppression.findings.is_empty()));
+        suppression.json(staged, lowered)
+    } else {
+        json!({"version":1,"plan":"stst.toml","staged":staged,"lowered":lowered,"findings":[]})
+    };
+    if let Some((report, evaluation)) = native {
+        value["errors"] = json!(report.errors);
+        value["findings"]
+            .as_array_mut()
+            .unwrap()
+            .extend(report.findings.into_iter().map(|finding| json!(finding)));
+        let mut summary = evaluation.summary();
+        if lowered {
+            summary["can_lower"] = json!(false);
+        }
+        value["ratchet"] = summary;
+        if value.get("counts").is_none() {
+            value["counts"] = json!(evaluation.counts);
+            value["next_baseline"] = json!(evaluation.next_baseline);
+        }
+    }
+    value["status"] = json!(["pass", "fail", "incomplete"][code as usize]);
+    Ok((code, value))
 }

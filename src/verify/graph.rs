@@ -29,7 +29,7 @@ fn resolve(root: &Path, path: &str) -> Result<PathBuf> {
     Ok(result)
 }
 
-fn workspace_roots() -> Result<Paths> {
+pub(super) fn workspace_roots() -> Result<Paths> {
     let mut roots = Paths::new();
     let manifest = Path::new("package.json");
     let mut patterns = vec![];

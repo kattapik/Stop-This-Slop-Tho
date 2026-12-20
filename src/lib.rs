@@ -137,6 +137,14 @@ pub fn check_staged(root: &Path, config: Option<&str>) -> Result<Report, String>
     staged_with_rules(root, config, &[])
 }
 
+pub(crate) fn check_staged_all(root: &Path, config: Option<&str>) -> Result<Report, String> {
+    let policy = match config {
+        Some(path) => policy_files::load(path, |p| git::staged_policy(root, p))?.0,
+        None => Policy::default(),
+    };
+    Ok(index::staged(&git::all_sources(root)?, &policy))
+}
+
 fn staged_with_rules(
     root: &Path,
     config: Option<&str>,

@@ -79,17 +79,37 @@ impl<'a> Graph<'a> {
     }
 }
 
-pub(super) fn users(index: &Index) -> BTreeMap<Binding, BTreeSet<&String>> {
+#[derive(Default)]
+pub(super) struct Consumers<'a> {
+    pub(super) production: BTreeSet<&'a str>,
+    pub(super) tests: BTreeSet<&'a str>,
+}
+
+impl<'a> Consumers<'a> {
+    fn in_scope_mut(&mut self, scope: UtilityScope) -> &mut BTreeSet<&'a str> {
+        match scope {
+            UtilityScope::Production => &mut self.production,
+            UtilityScope::Tests => &mut self.tests,
+        }
+    }
+}
+
+pub(super) fn users(index: &Index) -> BTreeMap<Binding, Consumers<'_>> {
     let graph = Graph::new(index);
     let mut cache = BTreeMap::new();
-    let mut users = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut users = BTreeMap::<_, Consumers<'_>>::new();
     for (path, e) in index {
+        let scope = UtilityScope::for_path(path);
         for binding in &e.symbols.imports {
             if let Some(key) = cache
                 .entry(binding)
                 .or_insert_with(|| graph.resolve(binding))
             {
-                users.entry(key.clone()).or_default().insert(path);
+                users
+                    .entry(key.clone())
+                    .or_default()
+                    .in_scope_mut(scope)
+                    .insert(path);
             }
         }
     }

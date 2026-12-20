@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Architecture {
     scope: String,
     #[serde(default)]
+    production_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    severity: Option<super::Level>,
+    #[serde(default)]
     origin: Option<String>,
     layers: BTreeMap<String, Directories>,
     dependencies: BTreeMap<String, Vec<String>>,
@@ -127,6 +131,8 @@ impl Architecture {
                     format!("The {source} layer cannot depend on the {target} layer."),
                     format!("Move the dependency out of {source} or use an allowed layer."),
                 );
+                definition.production_only = self.production_only;
+                definition.severity = self.severity;
                 definition.origin = self.origin.clone();
                 definitions.push(definition);
             }

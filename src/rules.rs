@@ -108,6 +108,8 @@ enum Level {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Definition {
+    #[serde(skip)]
+    production_only: bool,
     #[serde(default, alias = "recommend")]
     utility: Option<String>,
     origin: Option<String>,
@@ -349,9 +351,12 @@ impl Policy {
             .is_some_and(|l| *l != Level::Off)
     }
     fn scoped<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Rule> {
+        let test = std::cell::OnceCell::new();
         self.custom.iter().filter(move |r| {
             (r.include.is_empty() || r.include.is_match(path))
                 && !r.exclude.is_match(path)
+                && (!r.definition.production_only
+                    || !*test.get_or_init(|| crate::index::is_test_path(path)))
                 && (!matches!(r.definition.kind, Kind::SelfAssertion | Kind::MockSubject)
                     || crate::integrity::is_test_file(path))
         })

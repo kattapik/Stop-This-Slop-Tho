@@ -1,6 +1,26 @@
 use super::*;
 use crate::{git, policy_files};
 
+pub(super) fn load_report(
+    staged: bool,
+    config: Option<&str>,
+    read: impl Fn(&str) -> Result<String>,
+    full: bool,
+) -> Result<crate::Report> {
+    if staged {
+        return if full {
+            crate::check_staged_all(Path::new("."), config)
+        } else {
+            crate::check_staged(Path::new("."), config)
+        };
+    }
+    let (policy, text, _) = config
+        .map(|p| policy_files::load(p, read))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(crate::index::project(&policy, &text, false, "")?.0)
+}
+
 pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
     let (config, has_plan) = if staged {
         git::staged_config()?
@@ -19,11 +39,12 @@ pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
             fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))
         }
     };
-    let doc: toml::Table = if has_plan {
-        toml::from_str(&read("stst.toml")?).map_err(|e| e.to_string())?
+    let text = if has_plan {
+        read("stst.toml")?
     } else {
-        Default::default()
+        String::new()
     };
+    let doc: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
     let checks = doc.contains_key("checks");
     if !checks
         && ["jobs", "ci", "defaults", "contract_checks"]
@@ -32,39 +53,36 @@ pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
     {
         return Err("missing [checks] in stst.toml".into());
     }
-    let report = if staged {
-        crate::check_staged(Path::new("."), config)?
-    } else {
-        let (policy, text, _) = config
-            .map(|p| policy_files::load(p, read))
-            .transpose()?
-            .unwrap_or_default();
-        crate::index::project(&policy, &text, false, "")?.0
-    };
-    let mut code = if !report.errors.is_empty() {
-        2
-    } else {
-        u8::from(
-            report
-                .findings
-                .iter()
-                .any(|f| f.severity.as_deref() != Some("warn")),
-        )
-    };
+    let limits = ratchet::parse(&doc)?;
+    let mut report = load_report(
+        staged,
+        config,
+        |path| {
+            if path == "stst.toml" {
+                Ok(text.clone())
+            } else {
+                read(path)
+            }
+        },
+        limits.is_some(),
+    )?;
+    let evaluated = limits
+        .as_ref()
+        .map(|limits| ratchet::evaluate(&mut report, limits));
+    let mut code = report_code(&report);
     let mut v = json!({"version":1,"scope":if staged{"staged"}else{"full"},"policy":config,"checked":report.checked,"errors":report.errors,"findings":report.findings,"checks":{}});
+    if let Some(evaluated) = evaluated {
+        v["ratchet"] = evaluated.summary();
+    }
     if doc.contains_key("suppressions") {
-        let (status, row) = baseline::run(&if staged {
-            vec!["--staged".into()]
-        } else {
-            vec![]
-        })?;
-        code = code.max(status);
+        let baseline = baseline::suppressions(&text, &doc, &read, staged)?;
+        code = code.max(u8::from(!baseline.findings.is_empty()));
         v["findings"]
             .as_array_mut()
             .unwrap()
-            .extend_from_slice(row["findings"].as_array().unwrap());
-        v["baseline"] = row;
-    } else if report.checked == 0 && (staged || !checks) && code == 0 {
+            .extend_from_slice(&baseline.findings);
+        v["baseline"] = baseline.json(staged, false);
+    } else if limits.is_none() && report.checked == 0 && (staged || !checks) && code == 0 {
         code = 2;
         v["reason"] = json!(if staged {
             "No staged JS/TS sources. Run stst verify for project checks."
@@ -74,6 +92,19 @@ pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
     }
     v["status"] = json!(["pass", "fail", "incomplete"][code as usize]);
     Ok((code, v, checks))
+}
+
+pub(super) fn report_code(report: &crate::Report) -> u8 {
+    if !report.errors.is_empty() {
+        2
+    } else {
+        u8::from(
+            report
+                .findings
+                .iter()
+                .any(|f| f.severity.as_deref() != Some("warn")),
+        )
+    }
 }
 
 fn short(text: &str, limit: usize) -> String {
@@ -172,8 +203,11 @@ pub(super) fn brief(v: &Value) {
         };
         parts.push(format!("Passed: {names}{extra}"));
     }
-    if v.get("baseline").is_some() {
+    if v.get("baseline").is_some() || v.get("ratchet").is_some() {
         parts.push("baseline checked".into());
+    }
+    if v["ratchet"]["can_lower"] == true {
+        parts.push("Lower limits with stst baseline --lower".into());
     }
     if !issues.is_empty() {
         let kind = if status == "INCOMPLETE" {

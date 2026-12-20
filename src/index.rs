@@ -21,6 +21,50 @@ fn normalized(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").to_owned()
 }
 
+pub(crate) fn is_test_path(path: &str) -> bool {
+    let path = normalized(path);
+    if crate::integrity::is_test_file(&path) {
+        return true;
+    }
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", &path));
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    dir.split('/').any(|part| {
+        matches!(
+            part,
+            "testing"
+                | "__fixtures__"
+                | "fixtures"
+                | "e2e"
+                | "spec"
+                | "specs"
+                | "test-utils"
+                | "test-helpers"
+                | "test-fixtures"
+                | "cypress"
+                | "playwright"
+        )
+    }) || ["-spec", "-test", ".e2e", ".fixture", ".fixtures"]
+        .iter()
+        .any(|suffix| stem.ends_with(suffix))
+        || matches!(stem, "test-utils" | "test-helpers" | "test-fixtures")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UtilityScope {
+    Production,
+    Tests,
+}
+
+impl UtilityScope {
+    fn for_path(path: &str) -> Self {
+        if is_test_path(path) {
+            Self::Tests
+        } else {
+            Self::Production
+        }
+    }
+}
+
 fn affected(index: &Index, changed: &[String]) -> BTreeSet<String> {
     let paths: BTreeMap<_, _> = index.keys().map(|p| (normalized(p), p)).collect();
     let all = || index.keys().cloned().collect();
@@ -91,6 +135,7 @@ pub(crate) fn check(
     Ok(crate::report(results))
 }
 
+pub(crate) mod discovery;
 mod symbols;
 type Rows = Vec<Result<Vec<Finding>, String>>;
 fn build(
@@ -179,6 +224,16 @@ pub(crate) fn project(
     context: bool,
     query: &str,
 ) -> Result<(Report, serde_json::Value), String> {
+    project_with_utility_scope(policy, text, context, query, UtilityScope::Production)
+}
+
+pub(crate) fn project_with_utility_scope(
+    policy: &Policy,
+    text: &str,
+    context: bool,
+    query: &str,
+    scope: UtilityScope,
+) -> Result<(Report, serde_json::Value), String> {
     let paths = crate::git::project_sources()?;
     let cache = if Path::new(".git").is_dir() {
         Path::new(".git/stst-context")
@@ -187,7 +242,7 @@ pub(crate) fn project(
     };
     let (index, mut results, hits) = build(paths, policy, text, context.then_some(cache), context)?;
     let overview = if context {
-        symbols::overview(&index, query, hits)
+        symbols::overview(&index, query, hits, scope, 12)
     } else {
         serde_json::Value::Null
     };
@@ -270,7 +325,9 @@ pub(crate) fn staged(files: &[crate::File], policy: &Policy) -> Report {
             Err(e) => results.push(Err(e)),
         }
     }
-    cycles::check(&mut index, policy);
+    if policy.cycles() {
+        cycles::check(&mut index, policy);
+    }
     if policy.tracks_origins() {
         symbols::resolve_traces(&mut index);
     }

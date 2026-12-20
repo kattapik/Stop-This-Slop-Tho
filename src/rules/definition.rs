@@ -15,6 +15,7 @@ impl Definition {
             reason,
             fix,
             kind: Kind::Boundary,
+            production_only: false,
             exclude: vec![],
             utility: None,
             origin: None,

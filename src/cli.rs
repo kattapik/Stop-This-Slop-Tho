@@ -1,7 +1,7 @@
 use crate::{NativeRule, Policy, Report};
 use std::{env, fs, path::Path, process::ExitCode};
 
-const HELP: &str = "stst init [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
+const HELP: &str = "stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] [--tests] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
 stst check --staged [--config <policy.toml>] [--json]
 stst rules [--config <policy.toml>]
 
@@ -16,6 +16,7 @@ fn run(
     let mut args = args.iter();
     let command = args.next().ok_or(HELP)?;
     let mut sections = Vec::new();
+    let mut scope = crate::index::UtilityScope::Production;
     let mut paths = Vec::new();
     let mut config = None;
     let mut staged = false;
@@ -29,6 +30,11 @@ fn run(
                 if command == "context" =>
             {
                 sections.push(&arg[2..])
+            }
+            "--tests"
+                if command == "context" && scope == crate::index::UtilityScope::Production =>
+            {
+                scope = crate::index::UtilityScope::Tests;
             }
             "--cache" if command == "lint" && cache.is_none() => {
                 cache = Some(Path::new(args.next().ok_or("missing cache directory")?))
@@ -48,6 +54,9 @@ fn run(
             }
             _ => paths.push(arg.clone()),
         }
+    }
+    if scope == crate::index::UtilityScope::Tests && !sections.contains(&"utility") {
+        return Err("--tests requires --utility".into());
     }
     if command == "integrity" && paths.is_empty() && config.is_none() {
         return crate::integrity::check(base.unwrap_or("HEAD"), staged)
@@ -119,6 +128,7 @@ fn run(
             config.map(String::as_str),
             &sections,
             paths.first().map_or("", String::as_str),
+            scope,
             json,
         )?;
         return Ok(None);

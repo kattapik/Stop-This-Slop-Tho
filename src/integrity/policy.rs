@@ -47,11 +47,13 @@ pub(super) fn plan_changes(old: &str, new: &str) -> Result<Vec<Diagnostic>, Stri
     let mut old: toml::Table = toml::from_str(old).map_err(|e| e.to_string())?;
     let new: toml::Table = toml::from_str(new).map_err(|e| e.to_string())?;
     // Only lower existing limits. Adding, removing or moving a bucket needs review.
-    if let (Some(before), Some(after)) = (
-        old.get_mut("suppressions")
-            .and_then(toml::Value::as_table_mut),
-        new.get("suppressions").and_then(toml::Value::as_table),
-    ) {
+    for key in ["suppressions", "ratchet"] {
+        let (Some(before), Some(after)) = (
+            old.get_mut(key).and_then(toml::Value::as_table_mut),
+            new.get(key).and_then(toml::Value::as_table),
+        ) else {
+            continue;
+        };
         for (package, row) in before.iter_mut() {
             if let Some(limits) = row.as_table_mut() {
                 for (rule, limit) in limits.iter_mut() {

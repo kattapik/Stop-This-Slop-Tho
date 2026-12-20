@@ -33,6 +33,11 @@ stst context
 stst verify
 ```
 
+To set up a project, run `stst init --dry-run` to preview the settings.
+Run `stst init` in a terminal to choose which sections to save. For scripts,
+use [`stst init --base`](docs/verification.md#create-a-plan). Review and
+commit the plan separately before running protected checks.
+
 Use `stst context --architecture --convention` for team rules or
 `stst context --utility paginate` to find a shared function and a caller.
 Run `stst context --checks` to see configured commands. Only the utility

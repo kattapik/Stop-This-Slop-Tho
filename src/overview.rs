@@ -1,4 +1,4 @@
-use crate::Policy;
+use crate::{Policy, index::UtilityScope};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -8,6 +8,7 @@ pub(crate) fn show(
     path: Option<&str>,
     sections: &[&str],
     query: &str,
+    scope: UtilityScope,
     json_output: bool,
 ) -> Result<(), String> {
     let selected = |name: &str| sections.is_empty() || sections.contains(&name);
@@ -20,13 +21,18 @@ pub(crate) fn show(
     if selected("utility") {
         let query = if query == "function" { "" } else { query };
         if let Some(map) = v["declared"].as_object_mut() {
-            let search = query.to_lowercase();
-            map.retain(|k, val| {
-                k.to_lowercase().contains(&search)
-                    || val.to_string().to_lowercase().contains(&search)
-            });
+            if scope == UtilityScope::Tests {
+                map.clear();
+            } else {
+                let search = query.to_lowercase();
+                map.retain(|k, val| {
+                    k.to_lowercase().contains(&search)
+                        || val.to_string().to_lowercase().contains(&search)
+                });
+            }
         }
-        let (report, items) = crate::index::project(policy, policy_text, true, query)?;
+        let (report, items) =
+            crate::index::project_with_utility_scope(policy, policy_text, true, query, scope)?;
         if !report.errors.is_empty() {
             return Err(report.errors.join("\n"));
         }
@@ -65,7 +71,13 @@ pub(crate) fn show(
             println!("  No module boundaries configured.");
         }
         for layout in layouts {
-            println!("  Scope: {}", text(&layout["scope"]));
+            let level = layout["severity"].as_str().unwrap_or("error");
+            let scope = if layout["production_only"] == true {
+                " production only"
+            } else {
+                ""
+            };
+            println!("  Scope: {} [{level}]{scope}", text(&layout["scope"]));
             for (name, dirs) in layout["layers"].as_object().into_iter().flatten() {
                 let allowed = list(&layout["dependencies"][name]);
                 println!(
@@ -80,6 +92,13 @@ pub(crate) fn show(
             }
         }
         for r in rows {
+            if layouts.iter().any(|layout| {
+                let scope = text(&layout["scope"]).replace('*', "@");
+                text(&r["id"]).starts_with(&format!("architecture/{scope}/"))
+                    && r["severity"] == layout["severity"].as_str().unwrap_or("error")
+            }) {
+                continue;
+            }
             let scope = list(&r["include"]);
             println!(
                 "  [{}] {}  {}",
@@ -132,7 +151,12 @@ pub(crate) fn show(
     if let Some(rows) = v["utility"].as_array() {
         let declared = v["declared"].as_object().unwrap();
         println!(
-            "Utilities  |  {} declared, {} discovered in {} files",
+            "{}  |  {} declared, {} discovered in {} files",
+            if scope == UtilityScope::Tests {
+                "Test utilities"
+            } else {
+                "Utilities"
+            },
             declared.len(),
             v["index"]["matches"],
             v["index"]["files"]
@@ -165,20 +189,39 @@ pub(crate) fn show(
                 text(&r["signature"]),
                 text(&r["path"])
             );
-            let n = r["consumers"].as_u64().unwrap_or(0);
+            let test_consumers = r["test_consumers"].as_u64().unwrap_or(0);
+            let (n, group) = match scope {
+                UtilityScope::Production => (r["consumers"].as_u64().unwrap_or(0), ""),
+                UtilityScope::Tests => (test_consumers, "test "),
+            };
             if let Some(example) = r["example"].as_str() {
                 println!(
-                    "    Imported by {n} file{}  |  Example: {example}",
+                    "    Imported by {n} {group}file{}  |  Example: {example}",
                     if n == 1 { "" } else { "s" }
                 );
+            } else if scope == UtilityScope::Production && test_consumers > 0 {
+                println!("    No production imports found.");
+            } else if scope == UtilityScope::Tests {
+                println!("    No test imports found.");
             } else {
                 println!("    No imports found in this project.");
+            }
+            if scope == UtilityScope::Production && test_consumers > 0 {
+                println!(
+                    "    Also imported by {test_consumers} test file{}.",
+                    if test_consumers == 1 { "" } else { "s" }
+                );
             }
         }
         if v["index"]["matches"].as_u64().unwrap_or(0) > rows.len() as u64 {
             println!(
-                "  Showing the first {}. Filter with stst context --utility <name>.",
-                rows.len()
+                "  Showing the first {}. Filter with stst context --utility <name>{}.",
+                rows.len(),
+                if scope == UtilityScope::Tests {
+                    " --tests"
+                } else {
+                    ""
+                }
             );
         }
     }

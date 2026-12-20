@@ -1,5 +1,6 @@
+mod selection;
 use super::{ci::Ci, *};
-use std::io::Write;
+use std::{collections::BTreeSet, io::Write};
 
 #[derive(Serialize)]
 struct Starter {
@@ -7,7 +8,18 @@ struct Starter {
     test_inventory: Vec<&'static str>,
     ci: Option<Ci>,
     defaults: Defaults,
-    checks: BTreeMap<String, Vec<String>>,
+    checks: BTreeMap<String, StarterCheck>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StarterCheck {
+    Root(Vec<String>),
+    Package {
+        command: Vec<String>,
+        cwd: String,
+        inputs: Vec<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -25,36 +37,47 @@ pub(super) const LOCKFILES: [(&str, &str); 6] = [
     ("bun.lockb", "bun"),
 ];
 
-fn package_manager(manifest: &Value) -> Result<&str> {
+fn read_manifest(dir: &Path) -> Result<Value> {
+    let path = dir.join("package.json");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn package_manager(dir: &Path, manifest: &Value) -> Result<Option<&'static str>> {
     let mut manager = match manifest.get("packageManager") {
         None => None,
         Some(value) => match value.as_str().and_then(|s| s.split('@').next()) {
-            Some(name @ ("npm" | "pnpm" | "yarn" | "bun")) => Some(name),
+            Some("npm") => Some("npm"),
+            Some("pnpm") => Some("pnpm"),
+            Some("yarn") => Some("yarn"),
+            Some("bun") => Some("bun"),
             _ => {
-                return Err(
-                    "unsupported packageManager in package.json, define [checks] explicitly".into(),
-                );
+                return Err(format!(
+                    "unsupported packageManager in {}, define [checks] explicitly",
+                    dir.join("package.json").display()
+                ));
             }
         },
     };
     for (file, name) in LOCKFILES {
-        if Path::new(file).is_file() {
+        let path = dir.join(file);
+        if path.is_file() {
             if manager.is_some_and(|previous| previous != name) {
                 return Err(format!(
-                    "conflicting package managers at {file}, review package.json and lockfiles"
+                    "conflicting package managers at {}, review package.json and lockfiles",
+                    path.display()
                 ));
             }
             manager = Some(name);
         }
     }
-    Ok(manager.unwrap_or("npm"))
+    Ok(manager)
 }
 
-fn local_commands(cargo: bool, node: bool) -> Result<Vec<Vec<String>>> {
-    let mut commands = Vec::new();
-    if cargo {
-        let locked = Path::new("Cargo.lock").is_file();
-        for args in ["fmt --check", "clippy --all-targets", "test"] {
+fn cargo_commands() -> Vec<Vec<String>> {
+    let locked = Path::new("Cargo.lock").is_file();
+    ["fmt --check", "clippy --all-targets", "test"]
+        .map(|args| {
             let mut command = vec!["cargo".to_owned()];
             command.extend(args.split_whitespace().map(str::to_owned));
             if locked && !args.starts_with("fmt") {
@@ -63,27 +86,181 @@ fn local_commands(cargo: bool, node: bool) -> Result<Vec<Vec<String>>> {
             if args.starts_with("clippy") {
                 command.extend(["--".into(), "-D".into(), "warnings".into()]);
             }
-            commands.push(command);
-        }
-    }
-    if node {
-        let manifest: Value =
-            serde_json::from_str(&fs::read_to_string("package.json").map_err(|e| e.to_string())?)
-                .map_err(|e| format!("package.json: {e}"))?;
-        let manager = package_manager(&manifest)?;
-        for name in ["lint", "typecheck", "test"] {
-            if manifest["scripts"][name]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-            {
-                commands.push(vec![manager.into(), "run".into(), name.into()]);
-            }
-        }
-    }
-    Ok(commands)
+            command
+        })
+        .into()
 }
 
-fn generate(job: Option<&str>) -> Result<String> {
+const SCRIPT_NAMES: [(&str, &[&str]); 3] = [
+    ("lint", &["lint", "lint:check", "lint-check", "check:lint"]),
+    (
+        "typecheck",
+        &[
+            "typecheck",
+            "type-check",
+            "type:check",
+            "check:types",
+            "check-types",
+        ],
+    ),
+    (
+        "test",
+        &["test", "test:unit", "test:ci", "test-unit", "test-ci"],
+    ),
+];
+
+fn script_commands(manifest: &Value, manager: &str) -> Vec<(&'static str, Vec<String>)> {
+    let scripts = &manifest["scripts"];
+    SCRIPT_NAMES
+        .into_iter()
+        .filter_map(|(id, names)| {
+            let (name, script) = names.iter().find_map(|&name| {
+                let script = scripts[name].as_str()?.trim();
+                let unsuitable = script
+                    .split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | ';'))
+                    .any(|word| {
+                        matches!(
+                            word,
+                            "--fix"
+                                | "--fix=true"
+                                | "--write"
+                                | "--watch"
+                                | "--watch=true"
+                                | "--watchAll"
+                                | "--watchAll=true"
+                                | "--watch-all"
+                                | "--watch-all=true"
+                                | "lint:fix"
+                                | "test:watch"
+                        )
+                    });
+                (!script.is_empty() && !unsuitable).then_some((name, script))
+            })?;
+            let mut command = vec![manager.into(), "run".into(), name.into()];
+            if id == "test" && script == "ng test" {
+                if manager == "npm" {
+                    command.push("--".into());
+                }
+                command.push("--watch=false".into());
+            }
+            Some((id, command))
+        })
+        .collect()
+}
+
+fn relative_name(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(|p| p.replace('\\', "/"))
+        .ok_or_else(|| format!("expected UTF-8 path at {}", path.display()))
+}
+
+fn generated_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules"
+                | "dist"
+                | "build"
+                | "target"
+                | "coverage"
+                | "test-results"
+                | "playwright-report"
+                | "reports"
+                | "out"
+        )
+}
+
+fn discover_children(parent: &Path, dirs: &mut BTreeSet<PathBuf>) -> Result<()> {
+    if !parent.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir()
+            || generated_dir(&entry.file_name().to_string_lossy())
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.join("package.json").is_file() {
+            let relative = path.strip_prefix(".").unwrap_or(&path);
+            dirs.insert(relative.to_owned());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn package_dirs() -> Result<Vec<String>> {
+    let mut dirs = super::graph::workspace_roots()?;
+    for parent in [".", "apps", "packages"] {
+        discover_children(Path::new(parent), &mut dirs)?;
+    }
+    dirs.into_iter()
+        .filter(|dir| {
+            !dir.components()
+                .any(|part| generated_dir(&part.as_os_str().to_string_lossy()))
+        })
+        .map(|dir| relative_name(&dir))
+        .collect()
+}
+
+fn tool_config(name: &str) -> bool {
+    name.starts_with("tsconfig.")
+        || name.starts_with("jsconfig.")
+        || name.contains(".config.")
+        || name.starts_with(".eslintrc")
+        || name.starts_with(".prettier")
+        || name.starts_with(".babelrc")
+        || matches!(
+            name,
+            "angular.json" | "nest-cli.json" | "eslint-suppressions.json"
+        )
+}
+
+fn package_inputs(dir: &Path, shared: &[String]) -> Result<Vec<String>> {
+    let mut inputs = shared.to_vec();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_file() && (tool_config(&name) || !name.starts_with('.')) {
+            inputs.push(relative_name(&path)?);
+        } else if kind.is_dir() && !generated_dir(&name) {
+            collect_package_dir(&path, &mut inputs)?;
+        }
+    }
+    inputs.sort_unstable();
+    inputs.dedup();
+    Ok(inputs)
+}
+
+// Keep directory inputs so files added later are covered. Split around excluded subtrees.
+fn collect_package_dir(dir: &Path, inputs: &mut Vec<String>) -> Result<bool> {
+    let start = inputs.len();
+    let mut complete = true;
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_dir() && !generated_dir(&name) {
+            complete &= collect_package_dir(&entry.path(), inputs)?;
+        } else if kind.is_file() && (!name.starts_with('.') || tool_config(&name)) {
+            inputs.push(relative_name(&entry.path())?);
+        } else {
+            complete = false;
+        }
+    }
+    if complete {
+        inputs.truncate(start);
+        inputs.push(relative_name(dir)?);
+    }
+    Ok(complete)
+}
+
+fn generate(job: Option<&str>, dirs: &[String]) -> Result<String> {
     let cargo = Path::new("Cargo.toml").is_file();
     let node = Path::new("package.json").is_file();
     let mut inputs: Vec<_> = [
@@ -140,14 +317,14 @@ fn generate(job: Option<&str>) -> Result<String> {
     }
     sources.sort();
     inputs.extend(sources);
-    if inputs.is_empty() {
-        return Err("no project inputs detected, define [checks] in stst.toml".into());
-    }
     let workflows: Vec<_> = [".github/workflows/ci.yml", ".github/workflows/ci.yaml"]
         .into_iter()
         .filter(|p| Path::new(p).is_file())
         .collect();
     let (ci, commands) = match workflows.as_slice() {
+        [_] if inputs.is_empty() => {
+            return Err("no project inputs detected, define [checks] in stst.toml".into());
+        }
         [path] => {
             let (ci, commands) = Ci::discover(PathBuf::from(path), job)?;
             inputs.push(path.to_string());
@@ -156,12 +333,9 @@ fn generate(job: Option<&str>) -> Result<String> {
         [] if job.is_some() => {
             return Err("--job requires .github/workflows/ci.yml or ci.yaml".into());
         }
-        [] => (None, local_commands(cargo, node)?),
+        [] => (None, if cargo { cargo_commands() } else { Vec::new() }),
         _ => return Err("multiple CI workflows found, select one manually in [ci]".into()),
     };
-    if commands.is_empty() {
-        return Err("no checks detected, define [checks] in stst.toml for this project".into());
-    }
     let mut checks = BTreeMap::new();
     for (i, command) in commands.into_iter().enumerate() {
         let name = match command
@@ -182,7 +356,61 @@ fn generate(job: Option<&str>) -> Result<String> {
         } else {
             name
         };
-        checks.insert(id, command);
+        checks.insert(id, StarterCheck::Root(command));
+    }
+    if ci.is_none() {
+        let root = Path::new(".");
+        let manifest = if node {
+            read_manifest(root)?
+        } else {
+            Value::Null
+        };
+        let manager = if node || !dirs.is_empty() {
+            package_manager(root, &manifest)?.unwrap_or("npm")
+        } else {
+            "npm"
+        };
+        for (id, command) in script_commands(&manifest, manager) {
+            checks.insert(id.to_owned(), StarterCheck::Root(command));
+        }
+        let mut shared = Vec::new();
+        if !dirs.is_empty() {
+            for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if entry.file_type().map_err(|e| e.to_string())?.is_file()
+                    && (tool_config(&name)
+                        || matches!(&*name, "package.json" | "pnpm-workspace.yaml")
+                        || LOCKFILES.iter().any(|(file, _)| file == &name))
+                {
+                    shared.push(name.into_owned());
+                }
+            }
+        }
+        for cwd in dirs {
+            let dir = Path::new(cwd);
+            let manifest = read_manifest(dir)?;
+            let manager = package_manager(dir, &manifest)?.unwrap_or(manager);
+            let commands = script_commands(&manifest, manager);
+            if commands.is_empty() {
+                continue;
+            }
+            let inputs = package_inputs(dir, &shared)?;
+            for (id, command) in commands {
+                checks.insert(
+                    format!("{cwd}.{id}"),
+                    StarterCheck::Package {
+                        command,
+                        cwd: cwd.clone(),
+                        inputs: inputs.clone(),
+                    },
+                );
+            }
+        }
+    }
+    if checks.is_empty() {
+        return Ok(String::new());
     }
     let plan = Starter {
         test_inventory: if cargo { vec!["rust"] } else { vec![] },
@@ -199,6 +427,8 @@ fn generate(job: Option<&str>) -> Result<String> {
 }
 
 pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
+    let json = args.iter().any(|s| s == "--json");
+    let mut base = None;
     let mut args = args.iter();
     let mut job = None;
     let mut preview = false;
@@ -206,8 +436,9 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
         match arg.as_str() {
             "--json" => {}
             "--dry-run" => preview = true,
+            "--base" if base.is_none()=>base=Some(args.next().ok_or("missing base sections")?.as_str()),
             "--job" if job.is_none() => job = Some(args.next().ok_or("missing job name")?.as_str()),
-            _ => return Err("usage: stst init [--job NAME] [--dry-run] [--json]".into()),
+            _ => return Err("usage: stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]".into()),
         }
     }
     let path = Path::new("stst.toml");
@@ -220,14 +451,20 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
             json!({"version":1,"status":"exists","path":path,"next":"Existing stst.toml left unchanged. Use stst init --dry-run to preview."}),
         ));
     }
-    let config = generate(job)?;
+    let mut result = selection::prepare(job, base, !preview && !json && base.is_none())?;
+    if result["status"] == "cancelled" {
+        return Ok((0, result));
+    }
+    let config = result["config"].as_str().unwrap();
     if !preview {
-        let mut file = fs::File::create_new(path).map_err(|e| format!("stst.toml: {e}"))?;
+        let mut file = tempfile::NamedTempFile::new_in(".").map_err(|e| e.to_string())?;
         file.write_all(config.as_bytes())
+            .map_err(|e| e.to_string())?;
+        file.persist_noclobber(path)
             .map_err(|e| format!("stst.toml: {e}"))?;
     }
-    Ok((
-        0,
-        json!({"version":1,"status":if preview {"preview"} else {"created"},"path":path,"config":config,"next":"Review the commands and inputs before running stst verify."}),
-    ))
+    result["status"] = json!(if preview { "preview" } else { "created" });
+    result["next"] =
+        json!("Review stst.toml and commit it separately before running protected checks.");
+    Ok((0, result))
 }

@@ -5,9 +5,39 @@ it. A plan can run arbitrary programs with your privileges.
 
 ## Create a plan
 
-Run `stst init --dry-run` to print a proposed plan. Run `stst init` to
-create `stst.toml`. Both commands accept `--json`. Neither command runs
-project scripts. An existing file stays unchanged.
+Run `stst init --dry-run` to preview the TOML. Run `stst init` in a terminal
+to choose sections by name, press Enter for the defaults, or type `q` to
+cancel. Neither command runs project scripts or overwrites an existing
+`stst.toml`. Review and commit the new plan separately before verification.
+
+| Section | What STST proposes |
+| --- | --- |
+| `checks` | Commands from a CI job or local manifests, with package working directories |
+| `architecture` | Existing production imports between sibling folders under `src/app`, `src`, `lib` or `app`. New dependencies between known layers warn by default. |
+| `utility` | Up to 12 named functions imported by at least two production files, with an example caller |
+| `convention` | Built-in JS/TS rules for explicit `any`, debugger statements and non-null assertions |
+| `ratchet` | Current error counts per package and rule. Requires explicit selection. |
+
+For automation, preview all detected sections and save just the ones you want.
+
+```sh
+stst init --dry-run --base all --json
+stst init --base architecture,utility,convention
+```
+
+The JSON preview includes `packages`, `detected`, `selected`, `counts` and
+`config`. An unavailable selection stops setup. Use `--base checks` to skip
+source analysis. Without a prompt, the default includes every detected
+section except `ratchet`. Built-in checks and an existing `policy.toml`
+still apply when you omit `convention`.
+
+**Review the counts before choosing `all` or `ratchet`.** The closest
+configured package owns each finding. A missing limit means zero. A fix
+in one package cannot offset another package's increase. Within the same
+package and rule, only the total matters. Run `stst baseline --lower`
+after fixing violations to save tighter limits. Verification reports
+possible reductions without editing the plan. Staged verification counts
+the entire index when a ratchet is active.
 
 STST looks for `.github/workflows/ci.yml` or `ci.yaml`. If the workflow
 has several jobs, select one with `stst init --job build`. Choose a job
@@ -16,8 +46,10 @@ that contains only local checks. STST copies its simple root-level
 it, including any setup or publishing steps. Later workflow changes
 trigger the [parity check](#match-a-github-actions-job).
 
-Without a matching workflow, STST detects Cargo and the `lint`, `typecheck`
-and `test` scripts in a root `package.json`. It checks `packageManager`
+Without a matching workflow, STST detects Cargo and common lint, type
+check and test scripts in root and package manifests. It checks direct
+children, `apps/*`, `packages/*` and declared workspace directories.
+It checks `packageManager`
 and lockfiles for npm, pnpm, Yarn or Bun. Conflicting choices stop
 generation. With no preference, STST uses npm. Review the suggested
 inputs for custom source directories, shared files and generated outputs.
