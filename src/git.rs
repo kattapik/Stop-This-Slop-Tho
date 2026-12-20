@@ -23,7 +23,7 @@ fn checked(output: Output, operation: &str) -> Result<Vec<u8>, String> {
     ))
 }
 
-fn staged_policy(root: &Path, path: &str) -> Result<String, String> {
+pub(crate) fn staged_policy(root: &Path, path: &str) -> Result<String, String> {
     if path.contains([':', '\\']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
         return Err("use a repository-relative policy path with forward slashes".into());
     }
@@ -72,7 +72,7 @@ fn entries(diff: &[u8]) -> Result<Vec<(&str, &str)>, String> {
     Ok(entries)
 }
 
-fn blobs(root: &Path, entries: Vec<(&str, &str)>) -> Result<Vec<File>, String> {
+pub(crate) fn blobs(root: &Path, entries: Vec<(&str, &str)>) -> Result<Vec<File>, String> {
     let mut child = git(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
@@ -130,7 +130,7 @@ fn blobs(root: &Path, entries: Vec<(&str, &str)>) -> Result<Vec<File>, String> {
     Ok(files)
 }
 
-fn all_sources(root: &Path) -> Result<Vec<File>, String> {
+pub(crate) fn all_sources(root: &Path) -> Result<Vec<File>, String> {
     let output = git(root)
         .args(["ls-files", "--stage", "--full-name", "-z", "--", ":/"])
         .output()

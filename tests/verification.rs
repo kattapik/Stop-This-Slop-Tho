@@ -258,3 +258,172 @@ fn only_a_trusted_consumer_plan_can_verify_changed_contracts() {
         );
     }
 }
+
+#[test]
+fn typecheck_uses_index_and_distinguishes_missing_compiler() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    git(root, &["init", "-q"]);
+    fs::write(root.join("tsconfig.json"), "{}").unwrap();
+    fs::write(root.join("value.ts"), "const n: number = 'bad';").unwrap();
+    git(root, &["add", "."]);
+    fs::write(root.join("value.ts"), "const n: number = 1;").unwrap();
+    let run = |args: &[&str], code| {
+        let mut paths = vec![root.to_owned()];
+        if args.contains(&"--staged") {
+            paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_stst"))
+            .current_dir(root)
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .args(["typecheck", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&[], 2)["status"], "incomplete");
+    fs::copy(
+        tool(),
+        root.join(format!("tsgo{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    assert_eq!(run(&[], 0)["status"], "pass");
+    assert!(
+        run(&["--staged"], 1)["diagnostics"]
+            .as_str()
+            .unwrap()
+            .contains("TS2322")
+    );
+    let warm = run(&["--staged"], 1);
+    assert_eq!(warm["cache"]["reused"], 2);
+    assert_eq!(warm["cache"]["written"], 0);
+    let tree = root.join(".git/stst-index-v1/tree");
+    fs::write(tree.join("value.ts"), "const n:number = 1;").unwrap();
+    assert_eq!(run(&["--staged"], 1)["cache"]["written"], 1);
+    fs::write(root.join("extra.ts"), "export {};").unwrap();
+    git(root, &["add", "value.ts", "extra.ts"]);
+    assert_eq!(run(&["--staged"], 0)["cache"]["written"], 2);
+    git(root, &["rm", "--cached", "extra.ts"]);
+    assert_eq!(run(&["--staged"], 0)["cache"]["written"], 0);
+    assert!(!tree.join("extra.ts").exists());
+    fs::write(root.join(".git/stst-index-v1/manifest.json"), "corrupt").unwrap();
+    assert_eq!(run(&["--staged"], 0)["cache"]["written"], 2);
+}
+
+#[test]
+fn baseline_checks_each_package_and_rule_in_the_selected_snapshot() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    git(root, &["init", "-q"]);
+    for p in ["api", "web"] {
+        fs::create_dir(root.join(p)).unwrap();
+    }
+    let plan = "[suppressions.api]\nno-explicit-any=1\n[suppressions.web]\n'@ts-ignore'=1\n";
+    fs::write(root.join("stst.toml"), plan).unwrap();
+    fs::write(root.join("api/a.ts"), "const n:any=1;").unwrap();
+    fs::write(
+        root.join("web/b.ts"),
+        "// @ts-ignore reason\nconst s='// @ts-ignore';",
+    )
+    .unwrap();
+    cli(root, &["baseline"], 0);
+    fs::write(root.join("api/a.ts"), "// @ts-ignore\nconst n=1;").unwrap();
+    fs::write(root.join("web/b.ts"), "const n:any=1;").unwrap();
+    git(root, &["add", "."]);
+    fs::write(root.join("api/a.ts"), "const n=1;").unwrap();
+    fs::write(root.join("web/b.ts"), "const n=1;").unwrap();
+    fs::write(root.join("stst.toml"), plan.replace("=1", "=0")).unwrap();
+    cli(root, &["baseline"], 0);
+    let v = cli(root, &["baseline", "--staged"], 1);
+    assert_eq!(v["findings"].as_array().unwrap().len(), 4);
+    assert_eq!(v["next_baseline"]["api"]["no-explicit-any"], 0);
+    assert_eq!(v["counts"]["web"]["no-explicit-any"], 1);
+    let original = format!("# keep this\n{plan}");
+    fs::write(root.join("stst.toml"), &original).unwrap();
+    assert_eq!(cli(root, &["baseline", "--lower"], 0)["lowered"], true);
+    assert_eq!(
+        fs::read_to_string(root.join("stst.toml")).unwrap(),
+        original.replace("=1", "=0")
+    );
+    fs::write(
+        root.join("api/a.ts"),
+        "// eslint-disable-next-line a, b -- reason\nconst n=1;",
+    )
+    .unwrap();
+    let v = cli(root, &["baseline", "--lower"], 1);
+    assert_eq!(v["counts"]["api"]["eslint-disable-next-line/a"], 1);
+    assert_eq!(v["counts"]["api"]["eslint-disable-next-line/b"], 1);
+    assert_eq!(v["lowered"], false);
+}
+
+#[test]
+fn automatic_graph_follows_workspace_dependencies_and_ts_references() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    let mut plan = String::new();
+    for id in ["app", "middle", "shared", "other"] {
+        let dir = root.join("packages").join(id);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/value.ts"), "export const n=1;").unwrap();
+        fs::write(
+            dir.join("package.json"),
+            format!(r#"{{"name":"@local/{id}"}}"#),
+        )
+        .unwrap();
+        if id != "middle" {
+            plan.push_str(&format!(
+                "[checks.{id}]\ninputs=['packages/{id}/src']\ncommand=['{}','ok']\n",
+                tool()
+            ));
+        }
+    }
+    fs::write(
+        root.join("packages/app/package.json"),
+        r#"{"name":"@local/app","dependencies":{"@local/middle":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("packages/middle/tsconfig.json"),
+        "{// comment\n\"references\":[{\"path\":\"../shared\"},],}",
+    )
+    .unwrap();
+    fs::write(root.join("packages/shared/tsconfig.json"), "{}").unwrap();
+    fs::write(root.join("stst.toml"), plan).unwrap();
+    let run = |path| cli(root, &["verify", "--changed", path], 0);
+    let v = run("packages/shared/src/value.ts");
+    assert_eq!(v["scope"], "focused");
+    assert_eq!(v["checks"]["app"]["status"], "pass");
+    assert_eq!(v["checks"]["shared"]["status"], "pass");
+    assert_eq!(v["checks"]["other"]["status"], "out_of_scope");
+    assert_eq!(
+        run("packages/app/src/value.ts")["checks"]["shared"]["status"],
+        "out_of_scope"
+    );
+    let previous = &v["checks"]["app"]["snapshot"];
+    fs::write(
+        root.join("packages/shared/src/value.ts"),
+        "export const n=2;",
+    )
+    .unwrap();
+    assert_ne!(
+        previous,
+        &run("packages/shared/src/value.ts")["checks"]["app"]["snapshot"]
+    );
+    assert_eq!(run("package.json")["checks"]["other"]["status"], "pass");
+    fs::write(
+        root.join("packages/shared/package.json"),
+        r#"{"name":"@local/shared","peerDependencies":{"@local/app":"*"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run("packages/app/src/value.ts")["checks"]["shared"]["status"],
+        "pass"
+    );
+}

@@ -63,7 +63,14 @@ fn visit(
             .file_name()
             .is_some_and(|n| n == "stst.toml")
     {
-        for key in ["checks", "jobs", "contract_checks", "test_inventory", "ci"] {
+        for key in [
+            "suppressions",
+            "checks",
+            "jobs",
+            "contract_checks",
+            "test_inventory",
+            "ci",
+        ] {
             doc.remove(key);
         }
     }

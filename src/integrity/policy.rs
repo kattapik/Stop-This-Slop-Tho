@@ -44,8 +44,31 @@ fn protected_change(target: &str, expected: &str, observed: Option<&str>) -> Dia
 
 pub(super) fn plan_changes(old: &str, new: &str) -> Result<Vec<Diagnostic>, String> {
     let mut changes = Vec::new();
-    let old: toml::Table = toml::from_str(old).map_err(|e| e.to_string())?;
+    let mut old: toml::Table = toml::from_str(old).map_err(|e| e.to_string())?;
     let new: toml::Table = toml::from_str(new).map_err(|e| e.to_string())?;
+    // Only lower existing limits. Adding, removing or moving a bucket needs review.
+    if let (Some(before), Some(after)) = (
+        old.get_mut("suppressions")
+            .and_then(toml::Value::as_table_mut),
+        new.get("suppressions").and_then(toml::Value::as_table),
+    ) {
+        for (package, row) in before.iter_mut() {
+            if let Some(limits) = row.as_table_mut() {
+                for (rule, limit) in limits.iter_mut() {
+                    if let (Some(a), Some(b)) = (
+                        limit.as_integer(),
+                        after
+                            .get(package)
+                            .and_then(|v| v.get(rule))
+                            .and_then(toml::Value::as_integer),
+                    ) && (0..a).contains(&b)
+                    {
+                        *limit = b.into();
+                    }
+                }
+            }
+        }
+    }
     let Some(checks) = old.get("checks").and_then(|v| v.as_table()) else {
         if old != new {
             changes.push(protected_change("stst.toml", "the trusted plan", None))

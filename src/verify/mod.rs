@@ -1,8 +1,12 @@
+mod baseline;
 mod ci;
 mod execution;
+mod graph;
 mod mutation;
 mod session;
 mod snapshot;
+mod staged_cache;
+mod typecheck;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +90,7 @@ fn valid(p: &Path) -> bool {
 fn parse_plan(text: &str) -> Result<Plan> {
     let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     for key in [
+        "suppressions",
         "extends",
         "architecture",
         "reference",
@@ -148,6 +153,12 @@ fn load(path: &str) -> Result<(String, Plan)> {
 }
 
 fn run(args: &[String]) -> Result<(u8, Value)> {
+    if args[0] == "typecheck" {
+        return typecheck::run(&args[1..]);
+    }
+    if args[0] == "baseline" {
+        return baseline::run(&args[1..]);
+    }
     if args[0] == "mutate" {
         return mutation::run(&args[1..]);
     }
@@ -215,15 +226,17 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
         None
     };
     let path = config.unwrap_or("stst.toml");
-    let (text, plan) = load(path)?;
+    let (text, mut plan) = load(path)?;
     if let Some(base) = trusted.as_deref() {
         crate::integrity::validate_plan(base, &text)?;
     }
     if let Some(id) = session {
         return session::serve(path, &text, id, plan.checks.get(id).ok_or("unknown check")?);
     }
+    let graph = graph::expand(&mut plan)?;
     let full = !contracts.is_empty() || needs_full_run(&plan, &changed);
     let (code, mut result) = evaluate(plan, path, &text, &changed, full)?;
+    result["dependencies"] = json!(graph);
     if let Some(base) = trusted {
         result["integrity"] = json!({"base":base,"status":"clear"});
         if !contracts.is_empty() {

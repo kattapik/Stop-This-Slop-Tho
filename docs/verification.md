@@ -29,6 +29,9 @@ Use `cwd` for the command directory. Input paths stay relative to the root.
 Use explicit executables and arguments. STST supplies no shell or package
 manager. Runner output can contain private information.
 
+For JavaScript and TypeScript workspaces, verify expands inputs using the
+[package graph](typescript.md#automatic-package-graph).
+
 The default run checks every enabled entry. Repeat `--changed` with the
 complete set of edited paths for local feedback. Unknown paths widen the
 run. A focused result never authorizes a merge. Use one job by default.

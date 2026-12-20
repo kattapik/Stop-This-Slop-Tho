@@ -64,8 +64,8 @@ fn excluded_option(arg: Option<&Argument>) -> Option<&'static str> {
     })
 }
 
-fn inspect(ctx: &Context) -> Result<Inventory, String> {
-    let mut inv = Inventory::default();
+pub(crate) fn suppressions(ctx: &Context) -> BTreeMap<String, Vec<u32>> {
+    let mut result = BTreeMap::<String, Vec<u32>>::new();
     for comment in ctx.semantic.comments() {
         let raw = comment.span.source_text(ctx.source);
         for line in raw.lines() {
@@ -83,13 +83,20 @@ fn inspect(ctx: &Context) -> Result<Inventory, String> {
             .iter()
             .any(|s| directive.starts_with(s))
             {
-                inv.suppressions
+                result
                     .entry(directive.trim().to_owned())
                     .or_default()
                     .push(comment.span.start)
             }
         }
     }
+    result
+}
+fn inspect(ctx: &Context) -> Result<Inventory, String> {
+    let mut inv = Inventory {
+        suppressions: suppressions(ctx),
+        ..Default::default()
+    };
     if !is_test_file(ctx.path) {
         inv.contracts = super::contracts::Contracts::collect(ctx);
         return Ok(inv);

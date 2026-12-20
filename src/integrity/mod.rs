@@ -2,7 +2,7 @@ mod contracts;
 mod declared;
 pub(crate) use declared::Inventory;
 mod inventory;
-pub(crate) use inventory::{is_test_file, member_path};
+pub(crate) use inventory::{is_test_file, member_path, suppressions};
 pub(crate) use semantics::canonical;
 mod policy;
 mod semantics;
@@ -130,6 +130,16 @@ mod tests {
             .map(|f| f.rule)
             .collect()
     }
+    #[test]
+    fn suppression_limits_can_only_decrease_in_a_trusted_plan() {
+        let plan = "[suppressions.api]\nno-explicit-any=2\n[suppressions.web]\nno-explicit-any=1";
+        assert!(rules("stst.toml", plan, &plan.replace("=2", "=1")).is_empty());
+        assert_eq!(
+            rules("stst.toml", plan, &plan.replace("=2", "=3")),
+            ["policy/protected-change"]
+        );
+    }
+
     #[test]
     fn suppressions_and_test_modifiers_are_syntax_aware() {
         for modifier in [

@@ -173,9 +173,14 @@ The first three rules default to error. Set their levels in the policy. The last
 Literal matching compares the entire decoded string, including import paths
 and quoted property keys. Template literals are outside this rule.
 
-STST checks syntax without type checking. It ignores ESLint disable comments
-and does not load ESLint plugins. This release has no suppression baseline,
-incremental cache or automatic Git hook installation.
+Lint checks syntax and ignores ESLint disable comments. It does not load
+ESLint plugins. Use [type checking and suppression budgets](docs/typescript.md)
+for project-wide compiler diagnostics and per-package limits.
+
+```sh
+stst typecheck --project tsconfig.json
+stst baseline --staged
+```
 
 ## CI reports
 

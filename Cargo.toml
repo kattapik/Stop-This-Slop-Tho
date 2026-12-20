@@ -21,6 +21,9 @@ tempfile = "3"
 oxc_codegen = { version = "0.163", default-features = false }
 similar = { version = "2", default-features = false, features = ["text"] }
 serde_yaml_ng = "0.10"
+jsonc-parser = { version = "0.34.2", features = ["serde"] }
+walkdir = "2"
+glob = "0.3"
 
 [[bench]]
 name = "lint"
