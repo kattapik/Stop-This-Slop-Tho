@@ -1,7 +1,7 @@
 use crate::{NativeRule, Policy, Report};
 use std::{env, fs, path::Path, process::ExitCode};
 
-const HELP: &str = "stst explain <file> [--config policy.toml] [--json]\nstst context <path> [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
+const HELP: &str = "stst init [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context <path> [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
 stst check --staged [--config <policy.toml>] [--json]
 stst rules [--config <policy.toml>]
 
@@ -150,7 +150,7 @@ pub fn run_cli(packs: &[(&str, NativeRule)]) -> ExitCode {
     }
     if matches!(
         args.first().map(String::as_str),
-        Some("typecheck" | "baseline" | "verify" | "session" | "mutate")
+        Some("init" | "typecheck" | "baseline" | "verify" | "session" | "mutate")
     ) {
         return crate::verify::cli(&args);
     }

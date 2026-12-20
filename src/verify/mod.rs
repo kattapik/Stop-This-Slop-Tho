@@ -2,6 +2,7 @@ mod baseline;
 mod ci;
 mod execution;
 mod graph;
+mod init;
 mod mutation;
 mod session;
 mod snapshot;
@@ -105,11 +106,40 @@ fn parse_plan(text: &str) -> Result<Plan> {
     ] {
         table.remove(key);
     }
+    let defaults = table
+        .remove("defaults")
+        .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
+    let defaults = defaults.as_table().ok_or("defaults must be a table")?;
+    for key in defaults.keys() {
+        if !matches!(key.as_str(), "inputs" | "timeout_ms" | "share") {
+            return Err(format!("unknown defaults key {key}"));
+        }
+    }
+    if let Some(checks) = table.get_mut("checks").and_then(toml::Value::as_table_mut) {
+        for (id, row) in checks.iter_mut() {
+            if row.is_array() {
+                let mut fields = toml::Table::new();
+                fields.insert("command".into(), row.clone());
+                *row = toml::Value::Table(fields);
+            }
+            let fields = row
+                .as_table_mut()
+                .ok_or_else(|| format!("{id}: expected a check table or command array"))?;
+            for (key, value) in defaults {
+                fields.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
     table.try_into().map_err(|e: toml::de::Error| e.to_string())
 }
 fn load(path: &str) -> Result<(String, Plan)> {
     let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let plan = parse_plan(&text)?;
+    validate(&plan)?;
+    Ok((text, plan))
+}
+
+fn validate(plan: &Plan) -> Result<()> {
     if !(1..=64).contains(&plan.jobs.unwrap_or(1)) {
         return Err("jobs must be 1..64".into());
     }
@@ -149,10 +179,13 @@ fn load(path: &str) -> Result<(String, Plan)> {
     if let Some(ci) = &plan.ci {
         ci.validate(&plan.checks)?;
     }
-    Ok((text, plan))
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<(u8, Value)> {
+    if args[0] == "init" {
+        return init::run(&args[1..]);
+    }
     if args[0] == "typecheck" {
         return typecheck::run(&args[1..]);
     }
@@ -338,6 +371,19 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
     if !v.is_null() {
         if args.iter().any(|s| s == "--json") || args[0] == "session" {
             println!("{v}")
+        } else if args[0] == "init" {
+            if let Some(text) = v["config"].as_str() {
+                print!("{text}");
+            }
+            if v["status"] != "preview" {
+                eprintln!(
+                    "{}",
+                    v["next"]
+                        .as_str()
+                        .or(v["reason"].as_str())
+                        .unwrap_or_default()
+                );
+            }
         } else {
             println!("{v:#}")
         }

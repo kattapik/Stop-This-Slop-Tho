@@ -12,7 +12,7 @@ fn compiler(name: &str) -> Result<Command> {
         cmd.arg(std::path::absolute(script).map_err(|e| e.to_string())?);
         return Ok(cmd);
     }
-    Ok(Command::new(name))
+    Ok(execution::program(name))
 }
 
 pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {

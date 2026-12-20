@@ -3,6 +3,50 @@
 Run these commands from the project root. Review the plan before executing
 it. A plan can run arbitrary programs with your privileges.
 
+## Create a plan
+
+Run `stst init --dry-run` to print a proposed plan. Run `stst init` to
+create `stst.toml`. Both commands accept `--json`. Neither command runs
+project scripts. An existing file stays unchanged.
+
+STST looks for `.github/workflows/ci.yml` or `ci.yaml`. If the workflow
+has several jobs, select one with `stst init --job build`. Choose a job
+that contains only local checks. STST copies its simple root-level
+`run` commands into the plan once. Review every command before running
+it, including any setup or publishing steps. Later workflow changes
+trigger the [parity check](#match-a-github-actions-job).
+
+Without a matching workflow, STST detects Cargo and the `lint`, `typecheck`
+and `test` scripts in a root `package.json`. It checks `packageManager`
+and lockfiles for npm, pnpm, Yarn or Bun. Conflicting choices stop
+generation. With no preference, STST uses npm. Review the suggested
+inputs for custom source directories, shared files and generated outputs.
+If detection fails, write the plan explicitly.
+
+## Share settings across checks
+
+```toml
+test_inventory = ["rust"]
+
+[defaults]
+inputs = ["src", "tests", "Cargo.toml", "Cargo.lock"]
+timeout_ms = 180000
+
+[checks]
+format = ["cargo", "fmt", "--check"]
+rust = ["cargo", "test", "--locked"]
+```
+
+`[defaults]` accepts `inputs`, `timeout_ms` and `share`. A command array
+inherits these values. To override a value, replace the corresponding
+array with a full check table such as `[checks.rust]` below. An explicit
+input list replaces the shared list. The optional Rust inventory matches
+ordinary `#[test]` functions in `src` and `tests`. Use
+[custom inventory rules](integrity.md#protect-tests-in-other-languages)
+for other layouts.
+
+## Run a plan
+
 ```sh
 stst verify --json
 stst verify --config checks.toml --changed client/src/main.ts --json

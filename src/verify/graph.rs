@@ -212,14 +212,13 @@ pub(super) fn expand(plan: &mut Plan) -> Result<BTreeMap<PathBuf, Paths>> {
         }
         for name in [
             "package.json",
-            "package-lock.json",
-            "pnpm-lock.yaml",
             "pnpm-workspace.yaml",
-            "yarn.lock",
-            "bun.lock",
             "tsconfig.json",
             "tsconfig.base.json",
-        ] {
+        ]
+        .into_iter()
+        .chain(init::LOCKFILES.map(|(file, _)| file))
+        {
             if Path::new(name).is_file() {
                 inputs.insert(name.into());
             }

@@ -66,6 +66,7 @@ fn visit(
         for key in [
             "suppressions",
             "checks",
+            "defaults",
             "jobs",
             "contract_checks",
             "test_inventory",

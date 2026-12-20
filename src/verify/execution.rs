@@ -6,8 +6,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn program(name: &str) -> Command {
+    #[cfg(windows)]
+    if matches!(name, "npm" | "npx" | "pnpm" | "yarn" | "tsc" | "tsgo")
+        && let Some(paths) = std::env::var_os("PATH")
+    {
+        for dir in std::env::split_paths(&paths).filter(|dir| dir.is_absolute()) {
+            for extension in ["exe", "cmd"] {
+                let file = dir.join(format!("{name}.{extension}"));
+                if file.is_file() {
+                    return Command::new(file);
+                }
+            }
+        }
+    }
+    Command::new(name)
+}
+
 pub(super) fn command(argv: &[String], c: &Check) -> Command {
-    let mut cmd = Command::new(&argv[0]);
+    let mut cmd = program(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(c.cwd())
         .stdin(Stdio::null())

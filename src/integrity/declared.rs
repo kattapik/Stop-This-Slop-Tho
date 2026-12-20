@@ -5,9 +5,16 @@ use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Definition {
+struct Custom {
     include: Vec<String>,
     pattern: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Definition {
+    Preset(String),
+    Custom(Custom),
 }
 
 #[derive(Deserialize)]
@@ -21,6 +28,16 @@ impl TryFrom<Definition> for Inventory {
     type Error = String;
 
     fn try_from(def: Definition) -> Result<Self, String> {
+        let def = match def {
+            Definition::Custom(custom) => custom,
+            Definition::Preset(name) if name == "rust" => Custom {
+                include: vec!["src/**/*.rs".into(), "tests/**/*.rs".into()],
+                pattern: Some(r"(?m)^[ \t]*#\[test\]\s+fn\s+(?P<name>\w+)\s*\(".into()),
+            },
+            Definition::Preset(name) => {
+                return Err(format!("unknown test_inventory preset {name}"));
+            }
+        };
         if def.include.is_empty() {
             return Err("test_inventory requires at least one include glob".into());
         }
