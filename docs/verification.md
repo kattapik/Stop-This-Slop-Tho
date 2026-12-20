@@ -15,7 +15,7 @@ jobs = 2
 
 [checks.rust]
 command = ["cargo", "test", "--locked"]
-inputs = ["src", "tests", "Cargo.toml", "Cargo.lock"]
+inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock"]
 severity = "error"
 timeout_ms = 180000
 share = true

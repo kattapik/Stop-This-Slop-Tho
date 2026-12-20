@@ -2,7 +2,7 @@
   <img src="docs/banner.svg" width="100%" alt="STST — Stop This Slop Tho">
 </p>
 
-<h1 align="center">Stop This Slop Tho</h1>
+<h1 align="center">STST — Static Triage &amp; Slop Terminator</h1>
 
 <p align="center">
   <strong>Keep your codebase consistent as it grows.</strong><br>
