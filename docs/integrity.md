@@ -52,6 +52,31 @@ input or parse error is incomplete. Invoke commands from the Git root.
 Oxc inspects JS and TS sources, including JSX and TSX. Test inventory covers
 `.test.` and `.spec.` filenames and files under `test`, `tests` or `__tests__`.
 
+## Protect tests in other languages
+
+Add an inventory to the root `stst.toml`. Use a named capture for individual
+tests or omit the pattern to protect each nonempty file.
+
+```toml
+[[test_inventory]]
+include = ["src/**/*.rs", "tests/**/*.rs"]
+pattern = '(?m)^[ \t]*#\[test\]\s+fn\s+(?P<name>\w+)\s*\('
+
+[[test_inventory]]
+include = ["**/*_test.go"]
+```
+
+`stst integrity` and `stst verify --base HEAD` use the inventory from the
+base commit. The first entry counts each matched Rust test name per file.
+Removing one occurrence fails even if another test replaces it. The second
+entry catches a deleted or emptied Go test file. Both report `test/removed`.
+A unique, byte-identical rename in the same directory with the same suffix
+and matching inventory rules passes.
+
+Patterns match UTF-8 source text. Comments and strings can match. A test
+rename can look like a removal. Use the runner to confirm discovery and
+execution. Run `stst integrity --staged` to compare the index with the base.
+
 ## Matching tests and assertions
 
 STST checks common test, it, describe, suite, expect and assert calls.

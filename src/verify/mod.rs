@@ -1,3 +1,4 @@
+mod ci;
 mod execution;
 mod mutation;
 mod session;
@@ -16,6 +17,9 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
+    ci: Option<ci::Ci>,
+    #[serde(default, rename = "test_inventory")]
+    _inventory: Vec<crate::integrity::Inventory>,
     #[serde(default)]
     contract_checks: Vec<String>,
     jobs: Option<usize>,
@@ -136,6 +140,9 @@ fn load(path: &str) -> Result<(String, Plan)> {
                 "{id}: contract checks must exist and use error severity"
             ));
         }
+    }
+    if let Some(ci) = &plan.ci {
+        ci.validate(&plan.checks)?;
     }
     Ok((text, plan))
 }
@@ -344,6 +351,7 @@ mod tests {
         )
         .unwrap();
         for path in [
+            ".github/workflows/ci.yml",
             "examples/native.rs",
             "examples/team.toml",
             "examples/presets/services.toml",

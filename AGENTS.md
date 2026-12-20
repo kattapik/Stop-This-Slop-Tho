@@ -81,3 +81,4 @@ rule gives no credit toward this limit.
 | Include compiled examples and embedded policy fixtures in the Rust check inputs. | `rust_snapshot_covers_compiled_examples_and_policy_fixtures` checks the files hashed by the repository plan. |
 | Reuse bundled presets in the team example. | `context_and_staged_levels` checks the origin that the CLI reports for each bundled rule. |
 | Format Rust code before submitting changes. | `cargo fmt --check` runs in `.github/workflows/ci.yml` alongside Clippy and the test suite. |
+| Keep Rust test cases and match the CI commands locally. | `repository_policy_catches_missing_rust_cases_and_ci_steps` exercises both settings in `stst.toml`. |

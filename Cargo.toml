@@ -20,6 +20,7 @@ blake3 = "1.8.9"
 tempfile = "3"
 oxc_codegen = { version = "0.163", default-features = false }
 similar = { version = "2", default-features = false, features = ["text"] }
+serde_yaml_ng = "0.10"
 
 [[bench]]
 name = "lint"

@@ -214,6 +214,7 @@ pub(crate) struct ChangeSet {
     pub commit: String,
     pub files: Vec<Change>,
     pub paths: Vec<String>,
+    pub inventories: Vec<crate::integrity::Inventory>,
 }
 
 pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet, String> {
@@ -260,6 +261,23 @@ pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet
         (raw, others)
     });
     let raw = raw?;
+    #[derive(serde::Deserialize)]
+    struct Settings {
+        #[serde(default)]
+        test_inventory: Vec<crate::integrity::Inventory>,
+    }
+    let inventories = if raw.is_empty()
+        || read(&["ls-tree", "--name-only", commit, "--", "stst.toml"])?.is_empty()
+    {
+        vec![]
+    } else {
+        toml::from_str::<Settings>(&base_plan(commit)?)
+            .map_err(|e| format!("trusted stst.toml: {e}"))?
+            .test_inventory
+    };
+    let relevant = |path: &str| {
+        crate::integrity::relevant(path) || inventories.iter().any(|rule| rule.matches(path))
+    };
     let mut records = raw.split_terminator('\0');
     let mut requested = vec![];
     let mut paths = vec![];
@@ -274,7 +292,7 @@ pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet
             return Err(format!("{path}: unresolved diff"));
         }
         paths.push(path.to_owned());
-        if !crate::integrity::relevant(path) {
+        if !relevant(path) {
             continue;
         }
         for mode in [old, new] {
@@ -293,7 +311,7 @@ pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet
     if let Some(others) = others? {
         for path in others.split_terminator('\0') {
             paths.push(path.to_owned());
-            if !crate::integrity::relevant(path) {
+            if !relevant(path) {
                 continue;
             }
             changes.entry(path.into()).or_insert((false, true));
@@ -336,6 +354,7 @@ pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet
     Ok(ChangeSet {
         commit: commit.into(),
         files: result,
+        inventories,
         paths,
     })
 }

@@ -8,14 +8,15 @@ stst verify --json
 stst verify --config checks.toml --changed client/src/main.ts --json
 ```
 
-The default file is `stst.toml`. A minimal plan for this repository follows.
+The default file is [stst.toml](../stst.toml). This shorter example runs
+only the Rust test suite.
 
 ```toml
 jobs = 2
 
 [checks.rust]
 command = ["cargo", "test", "--locked"]
-inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock"]
+inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml"]
 severity = "error"
 timeout_ms = 180000
 share = true
@@ -41,6 +42,30 @@ evidence or no enabled work. A warning stays visible. Off entries never
 count as passed. An ordinary command must return 0 for success, 1 for
 failure or another code for incomplete work. Wrap tools with other exit
 conventions in a project script. A zero exit only proves command success.
+
+## Match a GitHub Actions job
+
+Add this section to a plan that declares a blocking check for each
+`run` step in the selected job. See the [complete plan](../stst.toml)
+and [Rust workflow](../.github/workflows/ci.yml).
+
+```toml
+[ci]
+workflow = ".github/workflows/ci.yml"
+job = "rust"
+```
+
+Before starting any command, STST compares the job's argument lists and
+working directories with checks at `error` severity. Each command must
+match once on both sides. Order can differ. A warning, ratchet or disabled
+check cannot satisfy a required step. A mismatch returns `incomplete`
+with exit code 2. STST never executes commands from the YAML file.
+
+Use one simple, unconditional command per step. Shell expressions,
+quoted arguments, multiline scripts, defaults and conditional checks
+are outside this comparison and block verification. STST skips `uses`
+steps. It does not compare runners, environment variables or tool versions.
+Run without `--changed` to execute the full local plan.
 
 ## Policies and evidence
 

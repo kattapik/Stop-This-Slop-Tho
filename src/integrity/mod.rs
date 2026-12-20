@@ -1,4 +1,6 @@
 mod contracts;
+mod declared;
+pub(crate) use declared::Inventory;
 mod inventory;
 pub(crate) use inventory::{is_test_file, member_path};
 pub(crate) use semantics::canonical;
@@ -20,7 +22,7 @@ pub(super) fn relevant(path: &str) -> bool {
     crate::supported(Path::new(path)) || policy::protected(path)
 }
 
-fn compare(change: &git::Change) -> Result<Vec<Finding>, String> {
+fn compare(change: &git::Change, inventories: &[Inventory]) -> Result<Vec<Finding>, String> {
     let path = &change.path;
     let decode = |bytes: &Option<Vec<u8>>| -> Result<String, String> {
         String::from_utf8(bytes.clone().unwrap_or_default())
@@ -40,10 +42,14 @@ fn compare(change: &git::Change) -> Result<Vec<Finding>, String> {
     if crate::supported(Path::new(path)) {
         inventory::check(path, &old, &new, &mut out)?;
     }
+    for rule in inventories.iter().filter(|rule| rule.matches(path)) {
+        rule.check(&old, &new, &mut out)
+            .map_err(|e| format!("{path}: {e}"))?;
+    }
     lint::render(path, &new, out)
 }
 
-fn pair_file_renames(changes: &mut Vec<git::Change>) {
+fn pair_file_renames(changes: &mut Vec<git::Change>, inventories: &[Inventory]) {
     let mut groups = std::collections::BTreeMap::<_, (Vec<usize>, Vec<usize>)>::new();
     for (i, change) in changes.iter().enumerate() {
         let path = Path::new(&change.path);
@@ -53,8 +59,12 @@ fn pair_file_renames(changes: &mut Vec<git::Change>) {
         let Some((_, suffix)) = file.split_once('.') else {
             continue;
         };
-        if !crate::supported(path)
-            || !inventory::is_test_file(&change.path)
+        let scopes: Vec<_> = inventories
+            .iter()
+            .enumerate()
+            .filter_map(|(i, rule)| rule.matches(&change.path).then_some(i))
+            .collect();
+        if (scopes.is_empty() && !(crate::supported(path) && inventory::is_test_file(&change.path)))
             || policy::protected(&change.path)
         {
             continue;
@@ -67,6 +77,7 @@ fn pair_file_renames(changes: &mut Vec<git::Change>) {
         let key = (
             path.parent().map(Path::to_owned),
             suffix.to_owned(),
+            scopes,
             *blake3::hash(bytes).as_bytes(),
         );
         let pair = groups.entry(key).or_default();
@@ -88,12 +99,20 @@ fn pair_file_renames(changes: &mut Vec<git::Change>) {
 
 pub(super) fn check(base: &str, staged: bool) -> Result<(String, Report), String> {
     let mut changes = git::changes(Path::new("."), base, staged)?;
-    Ok((changes.commit, inspect_changes(&mut changes.files)))
+    Ok((
+        changes.commit,
+        inspect_changes(&mut changes.files, &changes.inventories),
+    ))
 }
 
-pub(crate) fn inspect_changes(changes: &mut Vec<git::Change>) -> Report {
-    pair_file_renames(changes);
-    crate::report(changes.iter().map(compare).collect())
+pub(crate) fn inspect_changes(changes: &mut Vec<git::Change>, inventories: &[Inventory]) -> Report {
+    pair_file_renames(changes, inventories);
+    crate::report(
+        changes
+            .iter()
+            .map(|change| compare(change, inventories))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -105,7 +124,7 @@ mod tests {
             before: Some(base.as_bytes().to_vec()),
             after: Some(next.as_bytes().to_vec()),
         };
-        compare(&change)
+        compare(&change, &[])
             .unwrap()
             .into_iter()
             .map(|f| f.rule)

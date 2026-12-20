@@ -155,7 +155,7 @@ struct Rule {
     exclude: GlobSet,
 }
 
-fn globs(values: &[String]) -> Result<GlobSet, String> {
+pub(crate) fn globs(values: &[String]) -> Result<GlobSet, String> {
     let mut set = GlobSetBuilder::new();
     for value in values {
         if value.trim().is_empty() {

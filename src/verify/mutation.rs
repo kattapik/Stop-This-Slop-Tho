@@ -148,9 +148,10 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
     let crate::git::ChangeSet {
         commit,
         files: mut changes,
+        inventories,
         paths,
     } = crate::git::changes(Path::new("."), base, false)?;
-    let report = crate::integrity::inspect_changes(&mut changes);
+    let report = crate::integrity::inspect_changes(&mut changes, &inventories);
     if !report.errors.is_empty() || !report.findings.is_empty() {
         let (exit, status) = if report.errors.is_empty() {
             (1, "fail")

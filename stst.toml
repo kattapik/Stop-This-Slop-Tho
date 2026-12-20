@@ -1,5 +1,23 @@
+[ci]
+workflow = ".github/workflows/ci.yml"
+job = "rust"
+
+[[test_inventory]]
+include = ["src/**/*.rs", "tests/**/*.rs"]
+pattern = '(?m)^[ \t]*#\[test\]\s+fn\s+(?P<name>\w+)\s*\('
+
+[checks.format]
+command = ["cargo", "fmt", "--check"]
+inputs = ["src", "tests", "examples", "benches/lint.rs", "Cargo.toml", "Cargo.lock"]
+
+[checks.clippy]
+command = ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"]
+inputs = ["src", "tests", "examples", "benches/lint.rs", "Cargo.toml", "Cargo.lock"]
+timeout_ms = 180000
+share = true
+
 [checks.rust]
 command = ["cargo", "test", "--locked"]
-inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock"]
+inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml"]
 timeout_ms = 180000
 share = true
