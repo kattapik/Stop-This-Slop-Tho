@@ -215,6 +215,14 @@ pub(crate) fn show(
             } else {
                 ""
             };
+            if r["analysis"] == "definition" {
+                println!(
+                    "  {}  in {}  [definition only]",
+                    text(&r["name"]),
+                    text(&r["path"])
+                );
+                continue;
+            }
             let params = text(&r["signature"]);
             let signature = if params.starts_with('(') {
                 params.to_owned()

@@ -19,7 +19,7 @@ use crate::{Finding, Report, git, lint};
 use std::path::Path;
 
 pub(super) fn relevant(path: &str) -> bool {
-    crate::supported(Path::new(path)) || policy::protected(path)
+    crate::javascript(Path::new(path)) || policy::protected(path)
 }
 
 fn compare(change: &git::Change, inventories: &[Inventory]) -> Result<Vec<Finding>, String> {
@@ -39,7 +39,7 @@ fn compare(change: &git::Change, inventories: &[Inventory]) -> Result<Vec<Findin
             &mut out,
         )?;
     }
-    if crate::supported(Path::new(path)) {
+    if crate::javascript(Path::new(path)) {
         inventory::check(path, &old, &new, &mut out)?;
     }
     for rule in inventories.iter().filter(|rule| rule.matches(path)) {
@@ -64,7 +64,8 @@ fn pair_file_renames(changes: &mut Vec<git::Change>, inventories: &[Inventory]) 
             .enumerate()
             .filter_map(|(i, rule)| rule.matches(&change.path).then_some(i))
             .collect();
-        if (scopes.is_empty() && !(crate::supported(path) && inventory::is_test_file(&change.path)))
+        if (scopes.is_empty()
+            && !(crate::javascript(path) && inventory::is_test_file(&change.path)))
             || policy::protected(&change.path)
         {
             continue;

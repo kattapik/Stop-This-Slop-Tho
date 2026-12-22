@@ -54,7 +54,10 @@ section needs to scan source files.
 
 `stst verify` runs the [project checks](docs/verification.md#run-a-plan).
 It prints up to five issues with fixes. Use `--json` for every finding.
-Built-in JS and TS checks work without a plan, Node.js, or a CI service.
+STST parses JS/TS, Rust, Python and Go locally. Run
+`stst init --dry-run --json` to inspect the detected languages and checks.
+For other languages, [register a command](docs/verification.md#language-support)
+with explicit inputs. A successful syntax check does not establish type safety.
 See [Require a shared function](docs/configuration.md#require-a-shared-function)
 to block a second implementation of pagination.
 
@@ -157,8 +160,9 @@ stst check --staged --config policy.toml
 <details>
 <summary>Supported files and Git behavior</summary>
 
-- STST accepts `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` and `.cts`.
-- Directory scans skip `.git` and `node_modules` and reject symlinks.
+- STST accepts `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.rs`, `.py`, `.pyi` and `.go`.
+- Directory scans skip `.git`, `node_modules`, marked Python virtual environments
+  and Cargo target directories with `CACHEDIR.TAG`. They reject symlinks.
 - Staged checks read regular source blobs in one Git batch and buffer it in
   memory. Conflicts and unsupported entry modes make the check incomplete.
 - Avoid editing the index during a run. STST reads the policy and diff

@@ -158,7 +158,7 @@ fn validate(plan: &Plan) -> Result<()> {
             || c.mutate.iter().any(|p| {
                 !valid(p)
                     || !owns(c, p)
-                    || !crate::supported(p)
+                    || !crate::javascript(p)
                     || crate::integrity::is_test_file(&p.to_string_lossy().replace('\\', "/"))
             })
             || !valid(c.cwd())
@@ -329,7 +329,13 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
         code = code.max(native_code);
         result["status"] = json!(["pass", "fail", "incomplete"][code as usize]);
         for key in [
-            "checked", "policy", "findings", "errors", "baseline", "ratchet",
+            "checked",
+            "languages",
+            "policy",
+            "findings",
+            "errors",
+            "baseline",
+            "ratchet",
         ] {
             if let Some(value) = v.get_mut(key) {
                 result[key] = value.take();
@@ -436,7 +442,12 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
     let (code, v) =
         run(args).unwrap_or_else(|e| (2, json!({"version":1,"status":"incomplete","reason":e})));
     if !v.is_null() {
-        if args.iter().any(|s| s == "--json") || args[0] == "session" {
+        if args
+            .iter()
+            .take_while(|s| *s != "--")
+            .any(|s| s == "--json")
+            || args[0] == "session"
+        {
             println!("{v}")
         } else if args[0] == "verify" {
             project::brief(&v);

@@ -70,7 +70,7 @@ pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
         .as_ref()
         .map(|limits| ratchet::evaluate(&mut report, limits));
     let mut code = report_code(&report);
-    let mut v = json!({"version":1,"scope":if staged{"staged"}else{"full"},"policy":config,"checked":report.checked,"errors":report.errors,"findings":report.findings,"checks":{}});
+    let mut v = json!({"version":1,"scope":if staged{"staged"}else{"full"},"policy":config,"checked":report.checked,"languages":report.languages,"errors":report.errors,"findings":report.findings,"checks":{}});
     if let Some(evaluated) = evaluated {
         v["ratchet"] = evaluated.summary();
     }
@@ -85,9 +85,9 @@ pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
     } else if limits.is_none() && report.checked == 0 && (staged || !checks) && code == 0 {
         code = 2;
         v["reason"] = json!(if staged {
-            "No staged JS/TS sources. Run stst verify for project checks."
+            "No staged supported sources. Run stst verify for project checks."
         } else {
-            "No JS/TS sources or checks. Run stst init."
+            "No supported sources or checks. Run stst init."
         });
     }
     v["status"] = json!(["pass", "fail", "incomplete"][code as usize]);
@@ -187,7 +187,15 @@ pub(super) fn brief(v: &Value) {
     let status = v["status"].as_str().unwrap_or("incomplete").to_uppercase();
     let mut parts = vec![format!("{status}  {scope}")];
     if let Some(n) = v["checked"].as_u64().filter(|n| *n > 0) {
-        parts.push(format!("{n} JS/TS file{}", if n == 1 { "" } else { "s" }));
+        let label = if v["languages"]
+            .as_object()
+            .is_some_and(|map| map.keys().any(|key| key != "js_ts"))
+        {
+            "source"
+        } else {
+            "JS/TS"
+        };
+        parts.push(format!("{n} {label} file{}", if n == 1 { "" } else { "s" }));
     }
     if !passed.is_empty() {
         let names = passed

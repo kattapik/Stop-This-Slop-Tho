@@ -89,7 +89,7 @@ pub(super) fn evaluate(report: &mut Report, limits: &Packages) -> Evaluation {
     if report.checked == 0 && report.errors.is_empty() {
         report
             .errors
-            .push("No JS/TS sources found for the ratchet. Check source paths.".into());
+            .push("No supported sources found for the ratchet. Check source paths.".into());
     }
     let counts = count(report, limits.keys());
     let lookup = |rows: &Packages, package: &str, rule: &str| {

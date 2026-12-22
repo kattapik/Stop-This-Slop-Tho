@@ -28,7 +28,7 @@ pub(super) fn violates(source: &str, target: &str, d: &Definition) -> bool {
         || inner == "index"
         || inner
             .strip_prefix("index.")
-            .is_some_and(|ext| !ext.contains('.') && crate::supported(Path::new(inner))))
+            .is_some_and(|ext| !ext.contains('.') && crate::javascript(Path::new(inner))))
 }
 
 fn mock(ctx: &Context, expr: &Expression) -> bool {

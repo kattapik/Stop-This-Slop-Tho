@@ -359,12 +359,16 @@ pub(super) fn blocks_dependency(
     spec: &str,
     aliases: &BTreeMap<String, String>,
 ) -> bool {
+    blocks_target(r, caller, spec, &module_path(caller, spec, aliases))
+}
+
+pub(super) fn blocks_target(r: &Rule, caller: &str, spec: &str, target: &str) -> bool {
     match r.definition.kind {
         Kind::PublicEntrypoint | Kind::IsolateFeatures => {
-            super::checks::violates(caller, &module_path(caller, spec, aliases), &r.definition)
+            super::checks::violates(caller, target, &r.definition)
         }
         Kind::ForbidImport => Some(spec) == r.definition.from.as_deref(),
-        Kind::Boundary => r.pattern.is_match(&module_path(caller, spec, aliases)),
+        Kind::Boundary => r.pattern.is_match(target),
         _ => false,
     }
 }

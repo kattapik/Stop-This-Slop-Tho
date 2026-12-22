@@ -23,7 +23,12 @@ fn normalized(path: &str) -> String {
 
 pub(crate) fn is_test_path(path: &str) -> bool {
     let path = normalized(path);
-    if crate::integrity::is_test_file(&path) {
+    let file = path.rsplit('/').next().unwrap_or(&path);
+    if file.ends_with("_test.go")
+        || file.ends_with("_test.py")
+        || (file.starts_with("test_") && file.ends_with(".py"))
+        || crate::integrity::is_test_file(&path)
+    {
         return true;
     }
     let (dir, file) = path.rsplit_once('/').unwrap_or(("", &path));
@@ -68,7 +73,7 @@ impl UtilityScope {
 fn affected(index: &Index, changed: &[String]) -> BTreeSet<String> {
     let paths: BTreeMap<_, _> = index.keys().map(|p| (normalized(p), p)).collect();
     let all = || index.keys().cloned().collect();
-    if changed.is_empty() {
+    if changed.is_empty() || index.keys().any(|p| !crate::javascript(Path::new(p))) {
         return all();
     }
     let mut queue = Vec::new();
@@ -210,12 +215,23 @@ fn build(
     Ok((index, results, hits))
 }
 
+fn indexed_report(index: Index, mut results: Rows) -> Report {
+    let mut counts = BTreeMap::new();
+    for (path, entry) in index {
+        let language =
+            crate::languages::Language::detect(Path::new(&path)).expect("indexed source");
+        *counts.entry(language.name().to_owned()).or_default() += 1;
+        results.push(Ok(entry.findings));
+    }
+    let mut report = crate::report(results);
+    report.languages = counts;
+    report
+}
+
 pub(crate) fn project(policy: &Policy, text: &str) -> Result<Report, String> {
-    let (mut index, mut results, _) =
-        build(crate::git::project_sources()?, policy, text, None, false)?;
+    let (mut index, results, _) = build(crate::git::project_sources()?, policy, text, None, false)?;
     finish(&mut index, policy);
-    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
-    Ok(crate::report(results))
+    Ok(indexed_report(index, results))
 }
 
 pub(crate) fn lookup(
@@ -274,6 +290,32 @@ fn analyze(
     hash: String,
     context: bool,
 ) -> Result<Entry, String> {
+    if !crate::javascript(Path::new(path)) {
+        use crate::languages::{self, Kind};
+        let facts = languages::parse(path, source)?;
+        let findings = policy.evaluate_facts(path, &facts)?;
+        let file = normalized(path);
+        let edges = facts
+            .iter()
+            .filter(|f| f.kind == Kind::Import)
+            .map(|f| Edge {
+                target: languages::module(&file, &f.text, policy),
+                line: f.line,
+                column: f.column,
+            })
+            .collect();
+        let symbols = if context {
+            symbols::definitions(facts)
+        } else {
+            Default::default()
+        };
+        return Ok(Entry {
+            hash,
+            symbols,
+            edges,
+            findings,
+        });
+    }
     lint::analyze(path, source, |ctx| {
         let mut position = lint::Position::default();
         let mut edges = Vec::new();
@@ -334,6 +376,5 @@ pub(crate) fn staged(files: &[crate::File], policy: &Policy) -> Report {
         }
     }
     finish(&mut index, policy);
-    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
-    crate::report(results)
+    indexed_report(index, results)
 }

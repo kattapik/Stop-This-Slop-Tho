@@ -9,7 +9,7 @@ pub(crate) struct Discovery {
 
 pub(crate) fn discover(policy: &Policy, packages: &[String]) -> Result<Discovery, String> {
     let paths = crate::git::project_sources()?;
-    let (mut index, mut results, _) = build(paths, policy, "", None, true)?;
+    let (mut index, results, _) = build(paths, policy, "", None, true)?;
     finish(&mut index, policy);
     let current = policy.summary(None);
     let architecture = if current["architecture"]["layouts"]
@@ -44,9 +44,8 @@ pub(crate) fn discover(policy: &Policy, packages: &[String]) -> Result<Discovery
             break;
         }
     }
-    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
     Ok(Discovery {
-        report: crate::report(results),
+        report: indexed_report(index, results),
         architecture,
         utilities,
     })

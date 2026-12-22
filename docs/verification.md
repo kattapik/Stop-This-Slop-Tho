@@ -15,7 +15,7 @@ cancel. Neither command runs project scripts or overwrites an existing
 | `checks` | Commands from a CI job or local manifests, with package working directories |
 | `architecture` | Existing production imports between sibling folders under `src/app`, `src`, `lib` or `app`. New dependencies between known layers warn by default. |
 | `utility` | Optional snapshot of up to 12 named functions imported by at least two production files, with an example caller |
-| `convention` | Built-in JS/TS rules for explicit `any`, debugger statements and non-null assertions |
+| `convention` | Syntax checks for detected languages, plus JS/TS rules for explicit `any`, debugger statements and non-null assertions |
 | `ratchet` | Current error counts per package and rule. Requires explicit selection. |
 
 For automation, preview all detected sections and save just the ones you want.
@@ -25,7 +25,7 @@ stst init --dry-run --base all --json
 stst init --base architecture,utility,convention
 ```
 
-The JSON preview includes `packages`, `detected`, `selected`, `counts` and
+The JSON preview includes `languages`, `packages`, `detected`, `selected`, `counts` and
 `config`. An unavailable selection stops setup. Use `--base checks` to skip
 source analysis. Without a prompt, the default includes every detected
 section except `utility` and `ratchet`. Use `--base utility` as a selection
@@ -57,6 +57,65 @@ and lockfiles for npm, pnpm, Yarn or Bun. Conflicting choices stop
 generation. With no preference, STST uses npm. Review the suggested
 inputs for custom source directories, shared files and generated outputs.
 If detection fails, write the plan explicitly.
+
+## Language support
+
+Run `stst init --dry-run --json` to see how many files each parser found.
+Use `stst verify --json` to see the counts and the result of each command.
+Native syntax checks run without installing a compiler. They do not prove
+that a program compiles or passes its tests.
+
+| Language | Native analysis | Suggested command without a CI job |
+| --- | --- | --- |
+| JS/TS | Oxc syntax, bindings, built-in rules and project policies | Detected package scripts |
+| Rust | Tree-sitter syntax, functions and direct source patterns | Cargo checks when Cargo.toml exists |
+| Python | Tree-sitter syntax, functions and direct source patterns | `python -B -m pytest` when pytest is declared in pyproject.toml or pytest.ini exists |
+| Go | Tree-sitter syntax, functions and direct source patterns | `go test ./...` for a root go.mod |
+| Other languages | External checks with explicit inputs | Supply the command at setup |
+
+For example, register a project test command and include its manifest
+and source directory in the verification inputs.
+
+```sh
+stst init --check unit --input pom.xml --input src -- mvn test
+```
+
+Repeat `--input` for each file or directory. Everything after `--` is
+the program and its arguments. This form selects only the supplied check
+by default. It never runs the command during setup. Review the command
+and commit the plan before running `stst verify`. A missing tool produces
+`incomplete`. An external check does not add a parser for that language.
+
+One rule can cover multiple languages. For example, restrict direct calls
+to a function with the exact name `unsafeWrite`.
+
+```toml
+[[rule]]
+id = "storage/no-direct-write"
+kind = "call"
+pattern = "^unsafeWrite$"
+reason = "Direct writes skip validation."
+fix = "Use the validated storage client."
+```
+
+Rust, Python and Go support `call`, `comment`, `literal`, `import`,
+`forbid-import`, `boundary`, `public-entrypoint` and `isolate-features`.
+String matches preserve escape spelling. Calls match the written callee.
+Import checks use direct syntax, including Rust `crate::` paths under
+`src` and dotted Python modules. Map a Go module prefix with `[aliases]`.
+STST does not resolve transitive bindings, Rust macro expansions, package
+visibility or compiler types in these languages.
+
+Scope JS/TS-specific rules with `include`. An active unsupported custom
+rule on a parsed source reports `incomplete`. Cycle and duplicate detection
+currently require a JS/TS-only scan. In mixed projects, indexed lint widens
+changed-file checks to all indexed sources. `stst context --utility NAME`
+shows definition locations for Rust, Python and Go. Import counts, purity
+estimates and caller-specific routes remain JS/TS features.
+
+To benchmark the STST checkout, run `cargo build --release --locked` and
+`node benches/languages.cjs`. The script checks file counts and a real
+Rust symbol, warms each command once, then times seven CLI runs per case.
 
 ## Share settings across checks
 
@@ -95,7 +154,7 @@ At a Git root with a commit, the default command checks changes against
 `stst.toml` separately before protected verification. Without a Git base,
 STST can still check local sources and run a plan.
 
-STST checks tracked and unignored JS and TS files, applies configured
+STST checks tracked and unignored supported source files, applies configured
 suppression limits, and runs enabled commands. Put rules in `stst.toml`
 or use `policy.toml` alongside a command-only plan. If both files define
 rules, add `extends = "policy.toml"` at the top of `stst.toml`.

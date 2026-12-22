@@ -18,7 +18,7 @@ impl Routes {
     pub fn new(index: &Index, policy: &Policy) -> Self {
         let graph = Graph::new(index);
         let mut files = BTreeMap::new();
-        for path in index.keys() {
+        for path in index.keys().filter(|p| crate::javascript(Path::new(p))) {
             let file = normalized(path);
             files
                 .entry(stem(&file).to_owned())
@@ -33,7 +33,10 @@ impl Routes {
         };
         let mut stars = BTreeMap::<_, Vec<_>>::new();
         let mut pending = Vec::new();
-        for (path, e) in index {
+        for (path, e) in index
+            .iter()
+            .filter(|(p, _)| crate::javascript(Path::new(p)))
+        {
             let module = stem(&normalized(path)).to_owned();
             let facts = &e.symbols;
             for symbol in facts
@@ -85,7 +88,7 @@ impl Routes {
     }
 
     fn exists(&self, spec: &str, module: &str) -> bool {
-        matches!(self.files.get(module), Some(Some(file)) if !crate::supported(Path::new(spec)) || file == spec)
+        matches!(self.files.get(module), Some(Some(file)) if !crate::javascript(Path::new(spec)) || file == spec)
     }
 
     fn module(&self, path: &str) -> String {

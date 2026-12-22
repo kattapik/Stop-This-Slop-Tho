@@ -32,6 +32,24 @@ struct Export {
     fingerprints: Vec<String>,
 }
 
+pub(super) fn definitions(facts: Vec<crate::languages::Fact>) -> Facts {
+    let exports = facts
+        .into_iter()
+        .filter(|f| f.kind == crate::languages::Kind::Function)
+        .map(|f| Export {
+            name: f.text,
+            signature: String::new(),
+            pure: false,
+            forwards: None,
+            fingerprints: Vec::new(),
+        })
+        .collect();
+    Facts {
+        exports,
+        ..Facts::default()
+    }
+}
+
 fn shape(expr: &Expression, names: &mut Vec<String>, depth: u8) -> Option<String> {
     if depth == 0 {
         return None;
@@ -365,7 +383,9 @@ pub(super) fn overview(
     let mut rows = vec![];
     let search = query.to_lowercase();
     for (path, e) in index {
-        if UtilityScope::for_path(path) != scope {
+        if UtilityScope::for_path(path) != scope
+            || (caller.is_some() && !crate::javascript(Path::new(path)))
+        {
             continue;
         }
         let file = normalized(path);
@@ -384,7 +404,10 @@ pub(super) fn overview(
                 None if !matches => continue,
                 None => None,
             };
-            let consumers = users.get(&key).unwrap_or(&empty);
+            let consumers = users
+                .get(&key)
+                .filter(|_| crate::javascript(Path::new(path)))
+                .unwrap_or(&empty);
             let scoped = match scope {
                 UtilityScope::Production => &consumers.production,
                 UtilityScope::Tests => &consumers.tests,
@@ -413,6 +436,9 @@ pub(super) fn overview(
         .take(limit)
         .map(
             |((_, _, std::cmp::Reverse(count)), path, f, example, consumers, route)| {
+                if !crate::javascript(Path::new(&path)) {
+                    return json!({"name":f.name,"path":path,"analysis":"definition"});
+                }
                 let mut row = json!({
                     "name": f.name,
                     "signature": f.signature,

@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn stem(module: &str) -> &str {
-    if crate::supported(Path::new(module)) {
+    if crate::javascript(Path::new(module)) {
         module.rsplit_once('.').unwrap().0
     } else {
         module
@@ -16,6 +16,7 @@ impl<'a> Graph<'a> {
     pub(super) fn new(index: &'a Index) -> Self {
         let files = index
             .iter()
+            .filter(|(path, _)| crate::javascript(Path::new(path)))
             .map(|(path, e)| (stem(&normalized(path)).to_owned(), &e.symbols))
             .collect();
         Self { files }

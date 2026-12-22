@@ -1,7 +1,7 @@
 use crate::{NativeRule, Policy, Report};
 use std::{env, fs, path::Path, process::ExitCode};
 
-const HELP: &str = "stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] [--for <file>] [--tests] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
+const HELP: &str = "stst init [--dry-run] [--json] --check NAME --input PATH ... -- PROGRAM [ARG ...]\nstst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] [--for <file>] [--tests] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
 stst setup agents [--all] [--dry-run] [--remove] [--json]
 stst setup skills [--all] [--dry-run] [--remove] [--json]
 stst check --staged [--config <policy.toml>] [--json]
@@ -38,7 +38,7 @@ fn run(
                 if file.starts_with('-')
                     || file.contains(':')
                     || file.split('/').any(|s| matches!(s, "" | "." | ".."))
-                    || !crate::supported(Path::new(file))
+                    || !crate::javascript(Path::new(file))
                     || Path::new(file).is_dir()
                 {
                     return Err("--for expects a repository-relative JS/TS file".into());
@@ -230,6 +230,7 @@ pub fn run_cli(packs: &[(&str, NativeRule)]) -> ExitCode {
         Ok(None) => return ExitCode::SUCCESS,
         Err(error) => Report {
             checked: 0,
+            languages: Default::default(),
             findings: vec![],
             errors: vec![error],
         },

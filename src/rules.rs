@@ -10,6 +10,7 @@ mod checks;
 mod definition;
 mod layers;
 pub(crate) mod patterns;
+mod portable;
 use std::collections::BTreeSet;
 
 pub type NativeRule = fn(&Context<'_>, &mut Vec<Diagnostic>);
@@ -221,7 +222,7 @@ impl TryFrom<Config> for Policy {
                 || r.example.split('/').any(|s| matches!(s, "" | "." | ".."))
                 || !crate::supported(Path::new(&r.example))
             {
-                return Err("reference needs a relative JS/TS example and description".into());
+                return Err("reference needs a relative source example and description".into());
             }
             references.push((globs(std::slice::from_ref(&r.scope))?, r));
         }
@@ -391,7 +392,8 @@ impl Policy {
                 && (!r.definition.production_only
                     || !*test.get_or_init(|| crate::index::is_test_path(path)))
                 && (!matches!(r.definition.kind, Kind::SelfAssertion | Kind::MockSubject)
-                    || crate::integrity::is_test_file(path))
+                    || crate::integrity::is_test_file(path)
+                    || (!crate::javascript(Path::new(path)) && crate::index::is_test_path(path)))
         })
     }
     pub(crate) fn import_restriction(
@@ -645,7 +647,7 @@ impl Policy {
         let mut rules: Vec<_> = RESERVED
             .iter()
             .filter(|id| {
-                **id != "forbidden-literal" || !self.forbidden_literals.is_empty()
+                if **id == "forbidden-literal" { !self.forbidden_literals.is_empty() } else { crate::javascript(Path::new(path)) }
             })
             .map(|id| json!({"id":id,"severity":self.effective(id,path).0,"override":self.effective(id,path).1,"source":"built-in"}))
             .collect();
@@ -727,7 +729,7 @@ impl Policy {
         for r in active.iter().filter(|r| r.definition.kind == Kind::Comment) {
             let d = &r.definition;
             for c in ctx.semantic.comments() {
-                if r.pattern.is_match(c.span.source_text(ctx.source)) {
+                if r.matches_text(Kind::Comment, c.span.source_text(ctx.source)) {
                     out.push(Diagnostic::new(
                         &d.id,
                         c.span.start,
@@ -779,8 +781,7 @@ impl Policy {
             for rule in &active {
                 let d = &rule.definition;
                 let offset = if let Some((target, text, pos)) = simple
-                    && d.kind == target
-                    && rule.pattern.is_match(text)
+                    && rule.matches_text(target, text)
                 {
                     pos
                 } else if patterns::matches(ctx, rule, &self.aliases, kind) {

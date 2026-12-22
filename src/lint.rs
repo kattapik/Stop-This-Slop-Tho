@@ -49,6 +49,10 @@ impl Diagnostic {
 }
 
 pub fn lint(path: &str, source: &str, policy: &Policy) -> Result<Vec<Finding>, String> {
+    if !crate::javascript(std::path::Path::new(path)) {
+        let facts = crate::languages::parse(path, source)?;
+        return policy.evaluate_facts(path, &facts);
+    }
     analyze(path, source, |ctx| evaluate(ctx, path, policy))
 }
 pub(crate) fn evaluate(ctx: &Context, path: &str, policy: &Policy) -> Result<Vec<Finding>, String> {

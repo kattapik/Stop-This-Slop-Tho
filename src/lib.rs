@@ -2,6 +2,7 @@ mod cli;
 mod git;
 mod index;
 mod integrity;
+mod languages;
 mod lint;
 mod overview;
 mod policy_files;
@@ -46,15 +47,18 @@ struct File {
 #[derive(Serialize)]
 pub struct Report {
     pub checked: usize,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub languages: std::collections::BTreeMap<String, usize>,
     pub findings: Vec<Finding>,
     pub errors: Vec<String>,
 }
 
+fn javascript(path: &Path) -> bool {
+    languages::Language::detect(path) == Some(languages::Language::JavaScript)
+}
+
 fn supported(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|x| x.to_str()),
-        Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts")
-    )
+    languages::Language::detect(path).is_some()
 }
 
 fn collect(path: &Path, paths: &mut BTreeSet<String>) -> Result<(), String> {
@@ -62,11 +66,16 @@ fn collect(path: &Path, paths: &mut BTreeSet<String>) -> Result<(), String> {
     let kind = path.symlink_metadata().map_err(error)?.file_type();
     if kind.is_dir() {
         for entry in fs::read_dir(path).map_err(error)? {
-            let item = entry.map_err(error)?.path();
+            let entry = entry.map_err(error)?;
+            let item = entry.path();
             if matches!(
                 item.file_name().and_then(|x| x.to_str()),
                 Some(".git" | "node_modules")
-            ) {
+            ) || (entry.file_type().map_err(error)?.is_dir()
+                && (item.join("pyvenv.cfg").is_file()
+                    || (item.file_name().is_some_and(|n| n == "target")
+                        && item.join("CACHEDIR.TAG").is_file())))
+            {
                 continue;
             }
             collect(&item, paths)?;
@@ -117,7 +126,7 @@ fn source_paths(inputs: &[String]) -> Result<BTreeSet<String>, String> {
         }
     }
     if paths.is_empty() {
-        return Err("no JavaScript or TypeScript files found".into());
+        return Err("no supported source files found".into());
     }
     Ok(paths)
 }
@@ -154,7 +163,7 @@ fn staged_with_rules(
     for &(name, check) in packs {
         policy.add_rule(name, check)?;
     }
-    if policy.needs_index() {
+    if policy.needs_index() || files.iter().any(|f| !javascript(Path::new(&f.path))) {
         return Ok(index::staged(&files, &policy));
     }
     let read = |file: &File| {
@@ -184,6 +193,7 @@ fn report(results: Vec<Result<Vec<Finding>, String>>) -> Report {
     errors.sort();
     Report {
         checked: total - errors.len(),
+        languages: Default::default(),
         findings,
         errors,
     }

@@ -2,6 +2,14 @@ mod selection;
 use super::{ci::Ci, *};
 use std::{collections::BTreeSet, io::Write};
 
+const USAGE: &str = "usage: stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json] [--check NAME --input PATH [--input PATH ...] -- PROGRAM [ARG ...]]";
+
+struct ExplicitCheck {
+    name: String,
+    command: Vec<String>,
+    inputs: Vec<String>,
+}
+
 #[derive(Serialize)]
 struct Starter {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -26,6 +34,15 @@ enum StarterCheck {
 struct Defaults {
     inputs: Vec<String>,
     timeout_ms: u64,
+}
+
+impl Defaults {
+    fn new(inputs: Vec<String>) -> Self {
+        Self {
+            inputs,
+            timeout_ms: 180000,
+        }
+    }
 }
 
 pub(super) const LOCKFILES: [(&str, &str); 6] = [
@@ -228,7 +245,7 @@ fn package_inputs(dir: &Path, shared: &[String]) -> Result<Vec<String>> {
         if kind.is_file() && (tool_config(&name) || !name.starts_with('.')) {
             inputs.push(relative_name(&path)?);
         } else if kind.is_dir() && !generated_dir(&name) {
-            collect_package_dir(&path, &mut inputs)?;
+            collect_input_dir(&path, &mut inputs, &|_, name| !generated_dir(name))?;
         }
     }
     inputs.sort_unstable();
@@ -237,7 +254,11 @@ fn package_inputs(dir: &Path, shared: &[String]) -> Result<Vec<String>> {
 }
 
 // Keep directory inputs so files added later are covered. Split around excluded subtrees.
-fn collect_package_dir(dir: &Path, inputs: &mut Vec<String>) -> Result<bool> {
+fn collect_input_dir(
+    dir: &Path,
+    inputs: &mut Vec<String>,
+    include_dir: &impl Fn(&Path, &str) -> bool,
+) -> Result<bool> {
     let start = inputs.len();
     let mut complete = true;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -245,8 +266,8 @@ fn collect_package_dir(dir: &Path, inputs: &mut Vec<String>) -> Result<bool> {
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if kind.is_dir() && !generated_dir(&name) {
-            complete &= collect_package_dir(&entry.path(), inputs)?;
+        if kind.is_dir() && include_dir(&entry.path(), &name) {
+            complete &= collect_input_dir(&entry.path(), inputs, include_dir)?;
         } else if kind.is_file() && (!name.starts_with('.') || tool_config(&name)) {
             inputs.push(relative_name(&entry.path())?);
         } else {
@@ -260,9 +281,104 @@ fn collect_package_dir(dir: &Path, inputs: &mut Vec<String>) -> Result<bool> {
     Ok(complete)
 }
 
-fn generate(job: Option<&str>, dirs: &[String]) -> Result<String> {
+fn pytest_configured() -> Result<bool> {
+    if Path::new("pytest.ini").is_file() {
+        return Ok(true);
+    }
+    let text = fs::read_to_string("pyproject.toml").map_err(|e| format!("pyproject.toml: {e}"))?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| format!("pyproject.toml: {e}"))?;
+    let at = |keys: &[&str]| keys.iter().try_fold(&doc, |value, key| value.get(*key));
+    let has_dependency = |dependencies: &toml::Value| {
+        dependencies.as_array().is_some_and(|dependencies| {
+            dependencies
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .any(|requirement| {
+                    requirement
+                        .trim_start()
+                        .split(|ch: char| {
+                            !ch.is_ascii_alphanumeric() && !matches!(ch, '-' | '_' | '.')
+                        })
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("pytest"))
+                })
+        })
+    };
+    let has_poetry_dependency = |parent: &toml::Value| {
+        ["dependencies", "dev-dependencies"].into_iter().any(|key| {
+            parent
+                .get(key)
+                .and_then(toml::Value::as_table)
+                .is_some_and(|deps| deps.keys().any(|name| name.eq_ignore_ascii_case("pytest")))
+        })
+    };
+    Ok(at(&["tool", "pytest"]).is_some_and(toml::Value::is_table)
+        || at(&["project", "dependencies"]).is_some_and(has_dependency)
+        || [
+            &["project", "optional-dependencies"][..],
+            &["dependency-groups"][..],
+        ]
+        .into_iter()
+        .filter_map(|keys| at(keys).and_then(toml::Value::as_table))
+        .any(|groups| groups.values().any(has_dependency))
+        || at(&["tool", "poetry"]).is_some_and(has_poetry_dependency)
+        || at(&["tool", "poetry", "group"])
+            .and_then(toml::Value::as_table)
+            .is_some_and(|groups| groups.values().any(has_poetry_dependency)))
+}
+
+fn native_dir(path: &Path, name: &str) -> bool {
+    (!generated_dir(name) || name == "build")
+        && name != "__pycache__"
+        && !path.join("pyvenv.cfg").is_file()
+}
+
+fn native_root_file(path: &Path, name: &str, go: bool, python: bool) -> bool {
+    let ext = path.extension().and_then(|ext| ext.to_str());
+    go && (matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum")
+        || matches!(
+            ext,
+            Some("go" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" | "s" | "S" | "syso")
+        ))
+        || python
+            && (matches!(
+                name,
+                "pyproject.toml"
+                    | "pytest.ini"
+                    | "setup.cfg"
+                    | "tox.ini"
+                    | "uv.lock"
+                    | "poetry.lock"
+                    | "Pipfile"
+                    | "Pipfile.lock"
+            ) || (name.starts_with("requirements") && name.ends_with(".txt"))
+                || matches!(ext, Some("py" | "pyi")))
+}
+
+fn render(plan: Starter) -> Result<String> {
+    let text = toml::to_string(&plan).map_err(|e| e.to_string())?;
+    validate(&parse_plan(&text)?)?;
+    Ok(text)
+}
+
+fn generate(job: Option<&str>, dirs: &[String], explicit: Option<ExplicitCheck>) -> Result<String> {
+    if let Some(ExplicitCheck {
+        name,
+        command,
+        inputs,
+    }) = explicit
+    {
+        return render(Starter {
+            test_inventory: Vec::new(),
+            ci: None,
+            defaults: Defaults::new(inputs),
+            checks: BTreeMap::from([(name, StarterCheck::Root(command))]),
+        });
+    }
     let cargo = Path::new("Cargo.toml").is_file();
     let node = Path::new("package.json").is_file();
+    let go = Path::new("go.mod").is_file();
+    let python = Path::new("pyproject.toml").is_file() || Path::new("pytest.ini").is_file();
     let mut inputs: Vec<_> = [
         "src",
         "tests",
@@ -290,7 +406,14 @@ fn generate(job: Option<&str>, dirs: &[String]) -> Result<String> {
     .into_iter()
     .chain(node.then_some("scripts"))
     .chain(LOCKFILES.map(|(file, _)| file))
-    .filter(|p| Path::new(p).exists())
+    .filter(|p| {
+        let path = Path::new(p);
+        if go || python {
+            path.is_file()
+        } else {
+            path.exists()
+        }
+    })
     .map(str::to_owned)
     .collect();
     if cargo && Path::new("benches").is_dir() {
@@ -304,13 +427,18 @@ fn generate(job: Option<&str>, dirs: &[String]) -> Result<String> {
     }
     let mut sources = Vec::new();
     for entry in fs::read_dir(".").map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        let name = path.file_name().unwrap().to_string_lossy();
-        if path.is_file()
-            && (crate::supported(&path)
-                || path.extension().is_some_and(|ext| ext == "rs")
-                || (name.starts_with("tsconfig.") && name.ends_with(".json")))
-            && !inputs.contains(&name.to_string())
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let path = Path::new(&name);
+        let name = name.to_string_lossy();
+        if kind.is_dir() && (go || python) && native_dir(path, &name) {
+            collect_input_dir(path, &mut sources, &native_dir)?;
+        } else if path.is_file()
+            && (crate::supported(path)
+                || (name.starts_with("tsconfig.") && name.ends_with(".json"))
+                || native_root_file(path, &name, go, python))
+            && !inputs.iter().any(|input| input == &name)
         {
             sources.push(name.into_owned());
         }
@@ -359,6 +487,18 @@ fn generate(job: Option<&str>, dirs: &[String]) -> Result<String> {
         checks.insert(id, StarterCheck::Root(command));
     }
     if ci.is_none() {
+        if go {
+            checks.insert(
+                "go".into(),
+                StarterCheck::Root(["go", "test", "./..."].map(str::to_owned).into()),
+            );
+        }
+        if python && pytest_configured()? {
+            checks.insert(
+                "python".into(),
+                StarterCheck::Root(["python", "-B", "-m", "pytest"].map(str::to_owned).into()),
+            );
+        }
         let root = Path::new(".");
         let manifest = if node {
             read_manifest(root)?
@@ -412,35 +552,63 @@ fn generate(job: Option<&str>, dirs: &[String]) -> Result<String> {
     if checks.is_empty() {
         return Ok(String::new());
     }
-    let plan = Starter {
+    render(Starter {
         test_inventory: if cargo { vec!["rust"] } else { vec![] },
         ci,
-        defaults: Defaults {
-            inputs,
-            timeout_ms: 180000,
-        },
+        defaults: Defaults::new(inputs),
         checks,
-    };
-    let text = toml::to_string(&plan).map_err(|e| e.to_string())?;
-    validate(&parse_plan(&text)?)?;
-    Ok(text)
+    })
 }
 
 pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
-    let json = args.iter().any(|s| s == "--json");
+    let mut parts = args.splitn(2, |arg| arg == "--");
+    let mut args = parts.next().unwrap().iter();
+    let command = parts.next();
+    let mut json = false;
     let mut base = None;
-    let mut args = args.iter();
     let mut job = None;
     let mut preview = false;
+    let mut name = None;
+    let mut inputs = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" => {}
+            "--json" => json = true,
             "--dry-run" => preview = true,
-            "--base" if base.is_none()=>base=Some(args.next().ok_or("missing base sections")?.as_str()),
+            "--base" if base.is_none() => {
+                base = Some(args.next().ok_or("missing base sections")?.as_str())
+            }
             "--job" if job.is_none() => job = Some(args.next().ok_or("missing job name")?.as_str()),
-            _ => return Err("usage: stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]".into()),
+            "--check" if name.is_none() => name = Some(args.next().ok_or("missing check name")?),
+            "--input" => inputs.push(relative_name(Path::new(
+                args.next().ok_or("missing input path")?,
+            ))?),
+            _ => return Err(USAGE.into()),
         }
     }
+    let explicit = match (name, command) {
+        (Some(name), Some(command)) if !command.is_empty() && !inputs.is_empty() => {
+            if job.is_some() {
+                return Err("--check cannot be combined with --job".into());
+            }
+            if base
+                .is_some_and(|base| base != "all" && !base.split(',').any(|v| v.trim() == "checks"))
+            {
+                return Err("--check requires checks in --base".into());
+            }
+            base = base.or(Some("checks"));
+            Some(ExplicitCheck {
+                name: name.clone(),
+                command: command.to_vec(),
+                inputs,
+            })
+        }
+        (None, None) if inputs.is_empty() => None,
+        _ => {
+            return Err(
+                "expected --check NAME --input PATH [--input PATH ...] -- PROGRAM [ARG ...]".into(),
+            );
+        }
+    };
     let path = Path::new("stst.toml");
     if !preview && path.is_dir() {
         return Err("stst.toml is a directory, expected a file".into());
@@ -451,7 +619,7 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
             json!({"version":1,"status":"exists","path":path,"next":"Existing stst.toml left unchanged. Use stst init --dry-run to preview."}),
         ));
     }
-    let mut result = selection::prepare(job, base, !preview && !json && base.is_none())?;
+    let mut result = selection::prepare(job, base, !preview && !json && base.is_none(), explicit)?;
     if result["status"] == "cancelled" {
         return Ok((0, result));
     }

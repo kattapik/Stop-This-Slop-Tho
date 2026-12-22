@@ -3,14 +3,23 @@ use std::io::{self, IsTerminal};
 
 const SECTIONS: [&str; 5] = ["checks", "architecture", "utility", "convention", "ratchet"];
 
-pub(super) fn prepare(job: Option<&str>, base: Option<&str>, interactive: bool) -> Result<Value> {
-    let packages = package_dirs()?;
+pub(super) fn prepare(
+    job: Option<&str>,
+    base: Option<&str>,
+    interactive: bool,
+    explicit: Option<ExplicitCheck>,
+) -> Result<Value> {
+    let packages = if explicit.is_some() && base == Some("checks") {
+        Vec::new()
+    } else {
+        package_dirs()?
+    };
     let mut parts = BTreeMap::new();
     let mut labels = BTreeMap::new();
     if base.is_none_or(|s| s == "all" || s.split(',').any(|v| v.trim() == "checks"))
         || job.is_some()
     {
-        let checks = generate(job, &packages)?;
+        let checks = generate(job, &packages, explicit)?;
         if !checks.is_empty() {
             let doc: toml::Table = toml::from_str(&checks).map_err(|e| e.to_string())?;
             let names = doc["checks"]
@@ -33,6 +42,7 @@ pub(super) fn prepare(job: Option<&str>, base: Option<&str>, interactive: bool) 
     };
     let policy = load_policy(prelude)?;
     let mut counts = toml::Table::new();
+    let mut languages = BTreeMap::new();
     if base != Some("checks") {
         let scan = crate::index::discovery::discover(&policy, &packages)?;
         let report = scan.report;
@@ -42,17 +52,24 @@ pub(super) fn prepare(job: Option<&str>, base: Option<&str>, interactive: bool) 
                 report.errors[0]
             ));
         }
+        languages = report.languages.clone();
         if report.checked > 0 {
+            let js = languages.contains_key("js_ts");
+            let detected = languages.keys().cloned().collect::<Vec<_>>().join(", ");
             labels.insert(
                 "convention",
                 if inherited {
                     "inherit policy.toml".to_string()
+                } else if js {
+                    format!("{detected} syntax, JS/TS type safety and debugging")
                 } else {
-                    "explicit any, debugger, non-null assertions".to_string()
+                    format!("{detected} syntax")
                 },
             );
             let convention = if inherited {
                 String::new()
+            } else if !js {
+                format!("# Native syntax checks: {detected}\n")
             } else {
                 r#"[policy.quality]
 title = "Type safety and debugging"
@@ -113,7 +130,9 @@ no-non-null-assertion = "error"
         }
     }
     if parts.is_empty() {
-        return Err("No checks or JS/TS sources detected. Define [checks] in stst.toml.".into());
+        return Err(
+            "No checks or supported sources detected. Use stst init --check NAME --input PATH -- PROGRAM [ARG ...].".into(),
+        );
     }
     let defaults = SECTIONS
         .iter()
@@ -189,7 +208,7 @@ no-non-null-assertion = "error"
         validate(&parse_plan(&config)?)?;
     }
     Ok(
-        json!({"version":1,"path":"stst.toml","config":config,"detected":labels,"selected":selected,"packages":packages,"counts":counts}),
+        json!({"version":1,"path":"stst.toml","config":config,"detected":labels,"selected":selected,"packages":packages,"languages":languages,"counts":counts}),
     )
 }
 
