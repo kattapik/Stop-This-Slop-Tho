@@ -5,7 +5,7 @@ workflow = ".github/workflows/ci.yml"
 job = "rust"
 
 [defaults]
-inputs = ["src", "tests", "examples", "Cargo.toml", "Cargo.lock", "benches/lint.rs", ".github/workflows/ci.yml"]
+inputs = ["src", "tests", "examples", "skills", "Cargo.toml", "Cargo.lock", "benches/lint.rs", ".github/workflows/ci.yml"]
 timeout_ms = 180000
 share = true
 
