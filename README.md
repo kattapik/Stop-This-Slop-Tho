@@ -38,8 +38,17 @@ Run `stst init` in a terminal to choose which sections to save. For scripts,
 use [`stst init --base`](docs/verification.md#create-a-plan). Review and
 commit the plan separately before running protected checks.
 
+Run `stst setup agents --dry-run` to preview [shared agent instructions](docs/agent-workflow.md#install-project-instructions).
+Run `stst setup agents` to add them to `AGENTS.md`. This step is optional
+and independent of `stst init`.
+
+Run `stst setup skills --dry-run` to preview the [three bundled skills](docs/agent-workflow.md#install-project-skills).
+Run `stst setup skills` to install them in this project.
+
 Use `stst context --architecture --convention` for team rules or
-`stst context --utility paginate` to find a shared function and a caller.
+`stst context --utility --for src/orders/new.ts` to find functions a new
+file can import under the project's rules. [Declare a preferred helper](docs/configuration.md#find-a-helper-for-a-file)
+when the team has a specific API in mind.
 Run `stst context --checks` to see configured commands. Only the utility
 section needs to scan source files.
 

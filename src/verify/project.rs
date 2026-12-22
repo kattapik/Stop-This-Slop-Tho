@@ -18,7 +18,7 @@ pub(super) fn load_report(
         .map(|p| policy_files::load(p, read))
         .transpose()?
         .unwrap_or_default();
-    Ok(crate::index::project(&policy, &text, false, "")?.0)
+    crate::index::project(&policy, &text)
 }
 
 pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {

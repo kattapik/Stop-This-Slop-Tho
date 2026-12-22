@@ -234,6 +234,49 @@ inputs. The verification command runs declared checks only. Passing
 `--config` explicitly selects the lint policy. Existing split setups
 with a separate `policy.toml` continue to work.
 
+## Find a helper for a file
+
+Run `stst context --utility --for src/reports/export.ts` from the project
+root. Add a name or path after `--utility` to narrow the search. The caller
+can be a new file. Add `--tests` for test helpers with a test caller.
+Without `--for`, the search covers the project without checking access
+from a particular file.
+
+To name a preferred export, add a registry entry. Only the rule below
+blocks an import. Removing the rule leaves the helper available for lookup.
+
+```toml
+[aliases]
+"@/" = "src/"
+
+[utilities.writer]
+from = "@/files"
+symbol = "writeRows"
+description = "Write tabular exports with the team's escaping rules."
+example = "src/orders/export.ts"
+
+[[rule]]
+id = "reports/use-writer"
+kind = "forbid-import"
+from = "raw-writer"
+include = ["src/reports/**"]
+utility = "writer"
+severity = "error"
+fix = "Use the shared writer for report exports."
+```
+
+If `src/files/index.ts` re-exports `encode` as `writeRows`, use the
+public name shown by `stst context --utility writeRows --for src/reports/export.ts`.
+The definition path may be private. The search checks local function
+exports, configured aliases and applicable import restrictions. It cannot
+verify external packages or every TypeScript resolution mode. An empty
+result means STST found no verified route in the indexed sources.
+
+The older `import` field holds free text. Keep it for documentation or
+replace it with `from` and `symbol` for lookup. A registry entry alone
+never requires a call. Use [custom checks](custom-rules.md) when the
+decision needs more context than a declarative rule can inspect.
+
 ## Require a shared function
 
 Put this policy in `stst.toml` to require a pagination helper in the same
@@ -332,3 +375,12 @@ The benchmark times seven CLI runs per case on 5,005 generated TypeScript
 files. It checks the import counts, cache hits, exit codes, and exact
 findings. The empty-index case clears the STST index only. The operating
 system may still cache source files.
+
+Run `node benches/lookup.cjs target/release/stst` to compare global and
+caller-specific searches on a small fixture. On Windows, append `.exe`
+to the binary path. The script alternates the order of 30 warm runs per
+mode and reports p50 and p95 wall time in milliseconds, including CLI
+startup. Add `--codex` to send the synthetic text output to two read-only
+Codex CLI sessions. Each session returns one import. The script checks
+for the expected public name and alias. This is a smoke test of import
+selection, not an estimate of completion rates on real tasks.

@@ -2,6 +2,7 @@ use super::*;
 use crate::Context;
 use patterns::{Binding, Trace};
 mod graph;
+mod routes;
 pub(super) use graph::resolve_traces;
 use oxc_ast::{
     AstKind,
@@ -355,7 +356,10 @@ pub(super) fn overview(
     hits: usize,
     scope: UtilityScope,
     limit: usize,
+    request: Option<(&Policy, &str)>,
 ) -> Value {
+    let routes = request.map(|(policy, _)| routes::Routes::new(index, policy));
+    let caller = request.map(|(policy, path)| routes.as_ref().unwrap().caller(policy, path, scope));
     let users = graph::users(index);
     let empty = graph::Consumers::default();
     let mut rows = vec![];
@@ -367,89 +371,196 @@ pub(super) fn overview(
         let file = normalized(path);
         let stem = file.rsplit_once('.').unwrap().0;
         for f in &e.symbols.exports {
-            if !f.name.to_lowercase().contains(&search) && !file.to_lowercase().contains(&search) {
-                continue;
-            }
-            let consumers = users
-                .get(&(stem.to_owned(), f.name.clone()))
-                .unwrap_or(&empty);
+            let key = (stem.to_owned(), f.name.clone());
+            let matches =
+                f.name.to_lowercase().contains(&search) || file.to_lowercase().contains(&search);
+            let route = match &caller {
+                Some(c) => {
+                    let Some(route) = c.pick(&key, if matches { "" } else { &search }) else {
+                        continue;
+                    };
+                    Some(route)
+                }
+                None if !matches => continue,
+                None => None,
+            };
+            let consumers = users.get(&key).unwrap_or(&empty);
             let scoped = match scope {
                 UtilityScope::Production => &consumers.production,
                 UtilityScope::Tests => &consumers.tests,
             };
             rows.push((
-                std::cmp::Reverse(scoped.len()),
+                (
+                    caller.as_ref().is_some_and(|c| !c.prefers(&key)),
+                    !f.pure,
+                    std::cmp::Reverse(scoped.len()),
+                ),
                 file.clone(),
                 f,
-                scoped.first().copied(),
+                scoped
+                    .iter()
+                    .copied()
+                    .find(|path| request.is_none_or(|(_, caller)| caller != normalized(path))),
                 consumers,
+                route,
             ));
         }
     }
-    rows.sort_by(|a, b| {
-        (!a.2.pure, &a.0, &a.1, &a.2.name).cmp(&(!b.2.pure, &b.0, &b.1, &b.2.name))
-    });
+    rows.sort_by(|a, b| (a.0, &a.1, &a.2.name).cmp(&(b.0, &b.1, &b.2.name)));
     let total = rows.len();
     let utilities = rows
         .into_iter()
         .take(limit)
-        .map(|(count, path, f, example, consumers)| {
-            json!({
-                "name": f.name,
-                "signature": f.signature,
-                "path": path,
-                "pure_candidate": f.pure,
-                "recommended": f.pure && count.0 >= 2,
-                "consumers": consumers.production.len(),
-                "test_consumers": consumers.tests.len(),
-                "example": example.map(normalized),
-            })
-        })
+        .map(
+            |((_, _, std::cmp::Reverse(count)), path, f, example, consumers, route)| {
+                let mut row = json!({
+                    "name": f.name,
+                    "signature": f.signature,
+                    "path": path,
+                    "pure_candidate": f.pure,
+                    "recommended": f.pure && count >= 2,
+                    "consumers": consumers.production.len(),
+                    "test_consumers": consumers.tests.len(),
+                    "example": example.map(normalized),
+                });
+                if let Some(route) = route {
+                    row["route"] = json!(route)
+                }
+                row
+            },
+        )
         .collect::<Vec<_>>();
-    json!({"utility":utilities,"index":{"files":index.len(),"reused":hits,"matches":total}})
+    let mut result =
+        json!({"utility":utilities,"index":{"files":index.len(),"reused":hits,"matches":total}});
+    if let (Some(c), Some((policy, path))) = (caller, request) {
+        result["caller"] = json!(path);
+        if scope == UtilityScope::Production {
+            result["declared"] = policy.checked_utilities(path, query, |from, symbol, example| {
+                let target = c.resolve(from, symbol)?;
+                let consumers = users.get(target).unwrap_or(&empty);
+                Some(
+                    consumers
+                        .production
+                        .iter()
+                        .any(|p| normalized(p) == example && example != path),
+                )
+            });
+        }
+    }
+    result
 }
 
-pub(super) fn suggest(index: &mut Index) {
-    let mut known = BTreeMap::new();
+fn candidates(index: &Index) -> BTreeMap<String, Vec<(std::cmp::Reverse<usize>, Binding)>> {
+    let mut known = BTreeMap::<_, Vec<_>>::new();
     let users = graph::users(index);
-    for (path, e) in index.iter() {
+    for (path, e) in index {
         if is_test_path(path) {
             continue;
         }
-        for f in e.symbols.exports.iter().filter(|f| f.pure) {
-            if f.fingerprints.is_empty() {
-                continue;
-            }
-            let file = normalized(path);
-            let count = users
-                .get(&(file.rsplit_once('.').unwrap().0.to_owned(), f.name.clone()))
-                .map_or(0, |users| users.production.len());
+        for f in e
+            .symbols
+            .exports
+            .iter()
+            .filter(|f| f.pure && !f.fingerprints.is_empty())
+        {
+            let key = (graph::stem(&normalized(path)).to_owned(), f.name.clone());
+            let count = users.get(&key).map_or(0, |users| users.production.len());
             for k in &f.fingerprints {
-                if known.get(k).is_none_or(|(n, _, _)| *n < count) {
-                    known.insert(k.clone(), (count, path.clone(), f.name.clone()));
-                }
+                known
+                    .entry(k.clone())
+                    .or_default()
+                    .push((std::cmp::Reverse(count), key.clone()));
             }
         }
     }
+    for rows in known.values_mut() {
+        rows.sort();
+    }
+    known
+}
+
+pub(super) fn suggest(index: &mut Index, policy: &Policy) {
+    let known = if policy.suggest_duplicates() {
+        candidates(index)
+    } else {
+        BTreeMap::new()
+    };
+    if known.is_empty()
+        && !index
+            .values()
+            .flat_map(|e| &e.findings)
+            .any(|f| policy.required_utility(&f.rule).is_some())
+    {
+        return;
+    }
+    let routes = routes::Routes::new(index, policy);
     for (path, e) in index.iter_mut() {
+        let file = normalized(path);
+        let caller = std::cell::OnceCell::new();
+        let lookup =
+            || caller.get_or_init(|| routes.caller(policy, &file, UtilityScope::Production));
+        for finding in &mut e.findings {
+            let Some((from, symbol)) = policy.required_utility(&finding.rule) else {
+                continue;
+            };
+            if let Some((rule, _)) = policy.import_restriction(&file, from, symbol) {
+                finding.fix = format!(
+                    "The required {symbol} from {from} conflicts with {rule}. Review both rules before importing."
+                );
+                finding.repair = None;
+            } else if lookup().resolve(from, symbol).is_some() {
+                finding.repair = Some(crate::Repair {
+                    action: "use-utility".into(),
+                    target: finding.rule.clone(),
+                    expected: format!("{from}#{symbol}"),
+                    observed: None,
+                });
+            } else {
+                finding.fix = format!(
+                    "Policy expects {symbol} from {from}. No permitted export was verified in this scan."
+                );
+                finding.repair = None;
+            }
+        }
         if is_test_path(path) {
             continue;
         }
         for (key, line, column) in &e.symbols.expressions {
-            if let Some((_, origin, name)) = known.get(key)
-                && origin != path
+            let Some(options) = known.get(key) else {
+                continue;
+            };
+            if options
+                .iter()
+                .all(|(_, (module, _))| module == graph::stem(&file))
             {
-                e.findings.push(Finding {
-                    severity: Some("warn".into()),
-                    rule: "reuse/duplicate-logic".into(),
-                    path: path.clone(),
-                    line: *line,
-                    column: *column,
-                    reason: "Similar arithmetic in a shared function.".into(),
-                    fix: format!("Check {name} in {origin} before duplicating it."),
-                    repair: None,
-                });
+                continue;
             }
+            let route = options
+                .iter()
+                .find_map(|(_, candidate)| lookup().pick(candidate, ""));
+            e.findings.push(Finding {
+                severity: Some("warn".into()),
+                rule: "reuse/duplicate-logic".into(),
+                path: path.clone(),
+                line: *line,
+                column: *column,
+                reason: "Similar arithmetic in a shared function.".into(),
+                fix: route.as_ref().map_or_else(
+                    || "Review the calculation locally. No permitted import was verified.".into(),
+                    |route| {
+                        format!(
+                            "Check {} from {} before duplicating it.",
+                            route.symbol, route.from
+                        )
+                    },
+                ),
+                repair: route.map(|route| crate::Repair {
+                    action: "review-existing-utility".into(),
+                    target: route.symbol.clone(),
+                    expected: format!("{}#{}", route.from, route.symbol),
+                    observed: None,
+                }),
+            });
         }
     }
 }

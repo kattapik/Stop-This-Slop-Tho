@@ -120,7 +120,8 @@ pub(crate) fn check(
     changed: &[String],
 ) -> Result<Report, String> {
     let paths = crate::source_paths(inputs)?;
-    let (index, mut results, hits) = build(paths, policy, text, cache, false)?;
+    let (mut index, mut results, hits) = build(paths, policy, text, cache, false)?;
+    finish(&mut index, policy);
     let selected = affected(&index, changed);
     eprintln!(
         "STST indexed {} files, reused {hits}, selected {}",
@@ -206,48 +207,55 @@ fn build(
         tmp.write_all(&bytes).map_err(io)?;
         tmp.persist(file).map_err(|e| e.to_string())?;
     }
-    if policy.cycles() {
-        cycles::check(&mut index, policy);
-    }
-    if policy.tracks_origins() {
-        symbols::resolve_traces(&mut index);
-    }
-    if policy.suggest_duplicates() {
-        symbols::suggest(&mut index);
-    }
     Ok((index, results, hits))
 }
 
-pub(crate) fn project(
-    policy: &Policy,
-    text: &str,
-    context: bool,
-    query: &str,
-) -> Result<(Report, serde_json::Value), String> {
-    project_with_utility_scope(policy, text, context, query, UtilityScope::Production)
+pub(crate) fn project(policy: &Policy, text: &str) -> Result<Report, String> {
+    let (mut index, mut results, _) =
+        build(crate::git::project_sources()?, policy, text, None, false)?;
+    finish(&mut index, policy);
+    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
+    Ok(crate::report(results))
 }
 
-pub(crate) fn project_with_utility_scope(
+pub(crate) fn lookup(
     policy: &Policy,
     text: &str,
-    context: bool,
     query: &str,
     scope: UtilityScope,
-) -> Result<(Report, serde_json::Value), String> {
+    caller: Option<&str>,
+) -> Result<serde_json::Value, String> {
     let paths = crate::git::project_sources()?;
     let cache = if Path::new(".git").is_dir() {
         Path::new(".git/stst-context")
     } else {
         Path::new(".stst-cache")
     };
-    let (index, mut results, hits) = build(paths, policy, text, context.then_some(cache), context)?;
-    let overview = if context {
-        symbols::overview(&index, query, hits, scope, 12)
-    } else {
-        serde_json::Value::Null
-    };
-    results.extend(index.into_values().map(|entry| Ok(entry.findings)));
-    Ok((crate::report(results), overview))
+    let (index, results, hits) = build(paths, policy, text, Some(cache), true)?;
+    let errors = crate::report(results).errors;
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(symbols::overview(
+        &index,
+        query,
+        hits,
+        scope,
+        12,
+        caller.map(|path| (policy, path)),
+    ))
+}
+
+fn finish(index: &mut Index, policy: &Policy) {
+    if policy.cycles() {
+        cycles::check(index, policy);
+    }
+    if policy.tracks_origins() {
+        symbols::resolve_traces(index);
+    }
+    if policy.suggest_duplicates() || policy.tracks_origins() {
+        symbols::suggest(index, policy);
+    }
 }
 
 mod cycles;
@@ -325,15 +333,7 @@ pub(crate) fn staged(files: &[crate::File], policy: &Policy) -> Report {
             Err(e) => results.push(Err(e)),
         }
     }
-    if policy.cycles() {
-        cycles::check(&mut index, policy);
-    }
-    if policy.tracks_origins() {
-        symbols::resolve_traces(&mut index);
-    }
-    if policy.suggest_duplicates() {
-        symbols::suggest(&mut index);
-    }
+    finish(&mut index, policy);
     results.extend(index.into_values().map(|entry| Ok(entry.findings)));
     crate::report(results)
 }

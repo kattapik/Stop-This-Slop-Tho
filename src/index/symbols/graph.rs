@@ -1,6 +1,6 @@
 use super::*;
 
-fn stem(module: &str) -> &str {
+pub(super) fn stem(module: &str) -> &str {
     if crate::supported(Path::new(module)) {
         module.rsplit_once('.').unwrap().0
     } else {
@@ -8,12 +8,12 @@ fn stem(module: &str) -> &str {
     }
 }
 
-struct Graph<'a> {
+pub(super) struct Graph<'a> {
     files: BTreeMap<String, &'a Facts>,
 }
 
 impl<'a> Graph<'a> {
-    fn new(index: &'a Index) -> Self {
+    pub(super) fn new(index: &'a Index) -> Self {
         let files = index
             .iter()
             .map(|(path, e)| (stem(&normalized(path)).to_owned(), &e.symbols))
@@ -46,6 +46,13 @@ impl<'a> Graph<'a> {
         false
     }
     fn resolve(&self, start: &Binding) -> Option<Binding> {
+        self.resolve_if(start, |_, _| true)
+    }
+    pub(super) fn resolve_if(
+        &self,
+        start: &Binding,
+        accepts: impl Fn(&str, &str) -> bool,
+    ) -> Option<Binding> {
         let mut stack = vec![start.clone()];
         let mut seen = BTreeSet::new();
         let mut result = None;
@@ -53,6 +60,9 @@ impl<'a> Graph<'a> {
             let mut path = stem(&module).to_owned();
             if !self.files.contains_key(&path) {
                 path.push_str("/index");
+            }
+            if !accepts(&module, &path) {
+                return None;
             }
             let Some(facts) = self.files.get(&path) else {
                 continue;

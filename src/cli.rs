@@ -1,7 +1,9 @@
 use crate::{NativeRule, Policy, Report};
 use std::{env, fs, path::Path, process::ExitCode};
 
-const HELP: &str = "stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] [--tests] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
+const HELP: &str = "stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json]\nstst explain <file> [--config policy.toml] [--json]\nstst context [<path> | --architecture --utility [name] [--for <file>] [--tests] --convention --checks] [--config policy.toml] [--json]\nstst mutate <check> [--base <commit>] [--limit <n>] [--fail-fast] [--json]\nstst integrity [--staged] [--base <commit>] [--json]\nstst typecheck [--project tsconfig.json] [--compiler tsgo|tsc] [--timeout-ms N] [--staged] [--json]\nstst baseline [--staged | --lower] [--json]\nstst verify [--staged | --quick] [--config stst.toml | --base <commit>] [--changed <path>]... [--json]\nstst session <check> [--config stst.toml]\nstst lint <file-or-directory>... [--cache <dir>] [--changed <file>]... [--config <policy.toml>] [--json]
+stst setup agents [--all] [--dry-run] [--remove] [--json]
+stst setup skills [--all] [--dry-run] [--remove] [--json]
 stst check --staged [--config <policy.toml>] [--json]
 stst rules [--config <policy.toml>]
 
@@ -16,6 +18,7 @@ fn run(
     let mut args = args.iter();
     let command = args.next().ok_or(HELP)?;
     let mut sections = Vec::new();
+    let mut caller = None;
     let mut scope = crate::index::UtilityScope::Production;
     let mut paths = Vec::new();
     let mut config = None;
@@ -26,6 +29,22 @@ fn run(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => {}
+            "--for" if command == "context" && caller.is_none() => {
+                let file = args
+                    .next()
+                    .ok_or("--for requires a caller file")?
+                    .replace('\\', "/");
+                let file = file.strip_prefix("./").unwrap_or(&file);
+                if file.starts_with('-')
+                    || file.contains(':')
+                    || file.split('/').any(|s| matches!(s, "" | "." | ".."))
+                    || !crate::supported(Path::new(file))
+                    || Path::new(file).is_dir()
+                {
+                    return Err("--for expects a repository-relative JS/TS file".into());
+                }
+                caller = Some(file.to_owned());
+            }
             "--architecture" | "--utility" | "--convention" | "--checks"
                 if command == "context" =>
             {
@@ -55,6 +74,14 @@ fn run(
             _ => paths.push(arg.clone()),
         }
     }
+    if let Some(file) = &caller {
+        if !sections.contains(&"utility") {
+            return Err("--for requires --utility".into());
+        }
+        if scope == crate::index::UtilityScope::Tests && !crate::index::is_test_path(file) {
+            return Err("--tests requires a test caller with --for".into());
+        }
+    }
     if scope == crate::index::UtilityScope::Tests && !sections.contains(&"utility") {
         return Err("--tests requires --utility".into());
     }
@@ -63,7 +90,7 @@ fn run(
             .map(|(_, report)| Some(report));
     }
     let auto;
-    if command == "context" && config.is_none() {
+    if matches!(command.as_str(), "context" | "explain") && config.is_none() {
         auto = crate::policy_files::default_path()?.map(str::to_owned);
         config = auto.as_ref();
     }
@@ -112,8 +139,9 @@ fn run(
                     "{}  {}  {}",
                     row["id"].as_str().unwrap(),
                     row["severity"].as_str().unwrap(),
-                    row["override"]["origin"]
+                    row["level_source"]
                         .as_str()
+                        .or_else(|| row["override"]["origin"].as_str())
                         .or_else(|| row["source"].as_str())
                         .unwrap()
                 );
@@ -127,8 +155,11 @@ fn run(
             &policy_text,
             config.map(String::as_str),
             &sections,
-            paths.first().map_or("", String::as_str),
-            scope,
+            crate::overview::Search {
+                query: paths.first().map_or("", String::as_str),
+                scope,
+                caller: caller.as_deref(),
+            },
             json,
         )?;
         return Ok(None);
@@ -189,7 +220,7 @@ pub fn run_cli(packs: &[(&str, NativeRule)]) -> ExitCode {
     }
     if matches!(
         args.first().map(String::as_str),
-        Some("init" | "typecheck" | "baseline" | "verify" | "session" | "mutate")
+        Some("setup" | "init" | "typecheck" | "baseline" | "verify" | "session" | "mutate")
     ) {
         return crate::verify::cli(&args);
     }

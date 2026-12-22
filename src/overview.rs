@@ -2,15 +2,25 @@ use crate::{Policy, index::UtilityScope};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+pub(crate) struct Search<'a> {
+    pub query: &'a str,
+    pub scope: UtilityScope,
+    pub caller: Option<&'a str>,
+}
+
 pub(crate) fn show(
     policy: &Policy,
     policy_text: &str,
     path: Option<&str>,
     sections: &[&str],
-    query: &str,
-    scope: UtilityScope,
+    search: Search<'_>,
     json_output: bool,
 ) -> Result<(), String> {
+    let Search {
+        query,
+        scope,
+        caller,
+    } = search;
     let selected = |name: &str| sections.is_empty() || sections.contains(&name);
     let mut v = policy.summary(path);
     for name in ["architecture", "convention"] {
@@ -23,7 +33,7 @@ pub(crate) fn show(
         if let Some(map) = v["declared"].as_object_mut() {
             if scope == UtilityScope::Tests {
                 map.clear();
-            } else {
+            } else if caller.is_none() {
                 let search = query.to_lowercase();
                 map.retain(|k, val| {
                     k.to_lowercase().contains(&search)
@@ -31,11 +41,7 @@ pub(crate) fn show(
                 });
             }
         }
-        let (report, items) =
-            crate::index::project_with_utility_scope(policy, policy_text, true, query, scope)?;
-        if !report.errors.is_empty() {
-            return Err(report.errors.join("\n"));
-        }
+        let items = crate::index::lookup(policy, policy_text, query, scope, caller)?;
         v.as_object_mut()
             .unwrap()
             .extend(items.as_object().unwrap().clone());
@@ -150,6 +156,9 @@ pub(crate) fn show(
     }
     if let Some(rows) = v["utility"].as_array() {
         let declared = v["declared"].as_object().unwrap();
+        if let Some(file) = caller {
+            println!("Caller: {file}");
+        }
         println!(
             "{}  |  {} declared, {} discovered in {} files",
             if scope == UtilityScope::Tests {
@@ -162,7 +171,25 @@ pub(crate) fn show(
             v["index"]["files"]
         );
         for (name, item) in declared {
-            println!("  {name}  {}", text(&item["import"]));
+            if item["status"] == "available"
+                && rows.iter().any(|r| {
+                    r["route"]["from"] == item["from"] && r["route"]["symbol"] == item["symbol"]
+                })
+            {
+                continue;
+            }
+            match item["status"].as_str() {
+                Some("restricted") => {
+                    println!("  {name}  restricted by {}", text(&item["restricted_by"]))
+                }
+                Some("unresolved") => println!("  {name}  no verified import for this caller"),
+                _ if item["from"].is_string() => println!(
+                    "  {name}  {} from {}",
+                    text(&item["symbol"]),
+                    text(&item["from"])
+                ),
+                _ => println!("  {name}  {}", text(&item["import"])),
+            }
             if let Some(description) = item["description"].as_str() {
                 println!("    {description}");
             }
@@ -170,7 +197,12 @@ pub(crate) fn show(
                 println!("    Example: {}", text(&item["example"]));
             }
         }
-        if declared.is_empty() && rows.is_empty() {
+        if caller.is_some()
+            && rows.is_empty()
+            && !declared.values().any(|v| v["status"] == "available")
+        {
+            println!("  No matching function with a verified import for this caller.");
+        } else if declared.is_empty() && rows.is_empty() {
             println!(
                 "  No matching exported functions. Try a shorter name or check the module path."
             );
@@ -183,20 +215,36 @@ pub(crate) fn show(
             } else {
                 ""
             };
-            println!(
-                "  {label}{}{}  in {}",
-                text(&r["name"]),
-                text(&r["signature"]),
-                text(&r["path"])
-            );
+            let params = text(&r["signature"]);
+            let signature = if params.starts_with('(') {
+                params.to_owned()
+            } else {
+                format!("({params})")
+            };
+            let name = r["route"]["symbol"].as_str().unwrap_or(text(&r["name"]));
             let test_consumers = r["test_consumers"].as_u64().unwrap_or(0);
+            if let Some(module) = r["route"]["from"].as_str() {
+                println!("  {label}{name}{signature}");
+                println!("    Import: {name} from {module}");
+                for (key, item) in declared {
+                    if item["from"] == module && item["symbol"] == name {
+                        println!("    Registry: {key}  {}", text(&item["description"]));
+                    }
+                }
+            } else {
+                println!("  {label}{name}{signature}  in {}", text(&r["path"]));
+            }
             let (n, group) = match scope {
                 UtilityScope::Production => (r["consumers"].as_u64().unwrap_or(0), ""),
                 UtilityScope::Tests => (test_consumers, "test "),
             };
-            if let Some(example) = r["example"].as_str() {
+            if n > 0 {
+                let example = r["example"]
+                    .as_str()
+                    .map(|file| format!("  |  Example: {file}"))
+                    .unwrap_or_default();
                 println!(
-                    "    Imported by {n} {group}file{}  |  Example: {example}",
+                    "    Imported by {n} {group}file{}{example}",
                     if n == 1 { "" } else { "s" }
                 );
             } else if scope == UtilityScope::Production && test_consumers > 0 {
@@ -295,20 +343,32 @@ pub(crate) fn show_paths(policy: &Policy, v: &Value) {
         v["config"].as_str().unwrap_or("built-in")
     );
     for r in v["rules"].as_array().into_iter().flatten() {
-        let source = r["override"]["origin"]
+        let source = r["level_source"]
             .as_str()
+            .or_else(|| r["override"]["origin"].as_str())
             .unwrap_or(text(&r["source"]));
-        rule(
-            policy,
-            text(&r["id"]),
-            text(&r["severity"]),
-            "  ",
-            if source == text(&v["config"]) {
-                ""
+        let id = text(&r["id"]);
+        let origin = if source == text(&v["config"]) {
+            String::new()
+        } else {
+            format!(" ({source})")
+        };
+        let fix = r["fix"].as_str().unwrap_or_else(|| policy.guidance(id));
+        println!("  [{}] {id}{origin}  {fix}", text(&r["severity"]));
+        if r["kind"] == "require-utility" {
+            let keys = list(&r["properties"]);
+            let when = if keys.is_empty() {
+                String::new()
             } else {
-                source
-            },
-        );
+                format!(" with {keys}")
+            };
+            println!("    Applies to {}{when}", text(&r["pattern"]));
+        }
+        if let Some(name) = r["utility"].as_str()
+            && let Some(description) = v["utilities"][name]["description"].as_str()
+        {
+            println!("    {name}: {description}");
+        }
     }
     examples(v);
 }

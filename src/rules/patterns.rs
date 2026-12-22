@@ -353,6 +353,22 @@ fn bypasses_utility<'a>(
     true
 }
 
+pub(super) fn blocks_dependency(
+    r: &Rule,
+    caller: &str,
+    spec: &str,
+    aliases: &BTreeMap<String, String>,
+) -> bool {
+    match r.definition.kind {
+        Kind::PublicEntrypoint | Kind::IsolateFeatures => {
+            super::checks::violates(caller, &module_path(caller, spec, aliases), &r.definition)
+        }
+        Kind::ForbidImport => Some(spec) == r.definition.from.as_deref(),
+        Kind::Boundary => r.pattern.is_match(&module_path(caller, spec, aliases)),
+        _ => false,
+    }
+}
+
 pub(super) fn matches(
     ctx: &Context,
     r: &Rule,
@@ -361,15 +377,12 @@ pub(super) fn matches(
 ) -> bool {
     let d = &r.definition;
     match (d.kind, kind) {
-        (Kind::PublicEntrypoint | Kind::IsolateFeatures, k) => dependency(k).is_some_and(|spec| {
-            super::checks::violates(ctx.path, &module_path(ctx.path, spec, aliases), d)
-        }),
+        (
+            Kind::PublicEntrypoint | Kind::IsolateFeatures | Kind::ForbidImport | Kind::Boundary,
+            k,
+        ) => dependency(k).is_some_and(|spec| blocks_dependency(r, ctx.path, spec, aliases)),
         (Kind::SelfAssertion | Kind::MockSubject, AstKind::CallExpression(call)) => {
             super::checks::weak(ctx, call, d.kind)
-        }
-        (Kind::ForbidImport, k) => dependency(k).is_some_and(|s| Some(s) == d.from.as_deref()),
-        (Kind::Boundary, k) => {
-            dependency(k).is_some_and(|s| r.pattern.is_match(&module_path(ctx.path, s, aliases)))
         }
         (Kind::ImportedCall | Kind::ForbidCall, AstKind::CallExpression(c)) => {
             imported(ctx, &c.callee).is_some_and(|s| r.pattern.is_match(&s))

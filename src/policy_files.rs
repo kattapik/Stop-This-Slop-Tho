@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
 
@@ -24,15 +24,29 @@ pub(crate) fn load(
 ) -> Result<(crate::Policy, String, BTreeSet<String>), String> {
     let mut paths = BTreeSet::new();
     let mut merged = Table::new();
+    let mut sources = BTreeMap::new();
     visit(
         &normalize(Path::new(path)),
         &read,
         &mut Vec::new(),
         &mut paths,
         &mut merged,
+        &mut sources,
     )?;
     let salt = toml::to_string(&merged).map_err(|e| e.to_string())?;
-    let policy = toml::from_str(&salt).map_err(|e| format!("{path}: {e}"))?;
+    let mut policy: crate::Policy = toml::from_str(&salt).map_err(|e| format!("{path}: {e}"))?;
+    for ((key, name), source) in sources {
+        if key == "levels" {
+            policy.level_sources.insert(name, source);
+        } else if let Some(rules) = merged["policy"][&name]
+            .get("rules")
+            .and_then(Value::as_table)
+        {
+            for id in rules.keys() {
+                policy.level_sources.insert(id.clone(), source.clone());
+            }
+        }
+    }
     Ok((policy, salt, paths))
 }
 
@@ -42,6 +56,7 @@ fn visit(
     stack: &mut Vec<String>,
     paths: &mut BTreeSet<String>,
     merged: &mut Table,
+    sources: &mut BTreeMap<(String, String), String>,
 ) -> Result<(), String> {
     if stack.iter().any(|p| p == path) {
         return Err(format!(
@@ -95,7 +110,7 @@ fn visit(
                 .parent()
                 .unwrap_or(Path::new(""))
                 .join(parent);
-            visit(&normalize(&parent), read, stack, paths, merged)?;
+            visit(&normalize(&parent), read, stack, paths, merged, sources)?;
         }
     }
     for (key, value) in doc {
@@ -138,6 +153,11 @@ fn visit(
                 let Value::Table(map) = value else {
                     return Err(format!("{path}: expected table for {key}"));
                 };
+                if matches!(key.as_str(), "levels" | "policy") {
+                    for name in map.keys() {
+                        sources.insert((key.clone(), name.clone()), path.to_owned());
+                    }
+                }
                 merged
                     .entry(&key)
                     .or_insert_with(|| Value::Table(Table::new()))

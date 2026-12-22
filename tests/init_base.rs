@@ -29,6 +29,9 @@ fn preview_and_select_discovered_sections() {
         .unwrap();
     }
     fs::write(root.join("server/src/main.ts"), "debugger;").unwrap();
+    let defaults = cli(root, &["init", "--dry-run"], 0);
+    assert!(defaults["detected"]["utility"].is_string());
+    assert!(!defaults["config"].as_str().unwrap().contains("[utilities"));
     let preview = cli(root, &["init", "--dry-run", "--base", "all"], 0);
     let doc: toml::Table = toml::from_str(preview["config"].as_str().unwrap()).unwrap();
     assert!(

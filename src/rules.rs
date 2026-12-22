@@ -37,6 +37,7 @@ pub struct Policy {
     references: Vec<(GlobSet, Reference)>,
     overrides: Vec<(GlobSet, Override)>,
     levels: BTreeMap<String, Level>,
+    pub(crate) level_sources: BTreeMap<String, String>,
     pub(crate) aliases: BTreeMap<String, String>,
     utilities: BTreeMap<String, Utility>,
     native: Vec<(Vec<String>, NativeRule)>,
@@ -91,7 +92,10 @@ struct Utility {
     description: Option<String>,
     #[serde(default)]
     symbol: Option<String>,
-    import: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    import: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
     #[serde(default)]
     example: String,
 }
@@ -160,6 +164,15 @@ enum Kind {
     IsolateFeatures,
     SelfAssertion,
     MockSubject,
+}
+
+impl Definition {
+    fn requirement(&self) -> Option<(&str, &str)> {
+        if self.kind != Kind::RequireUtility {
+            return None;
+        }
+        self.from.as_deref().zip(self.symbol.as_deref())
+    }
 }
 
 struct Rule {
@@ -244,6 +257,21 @@ impl TryFrom<Config> for Policy {
         }) {
             return Err("aliases need a prefix and relative target ending in /".into());
         }
+        for (name, u) in &config.utilities {
+            match (&u.import, &u.from, &u.symbol) {
+                (Some(text), None, _) if !text.trim().is_empty() => {}
+                (None, Some(from), Some(symbol))
+                    if !from.trim().is_empty()
+                        && !from.contains(char::is_control)
+                        && !symbol.trim().is_empty()
+                        && !symbol.contains(char::is_whitespace) => {}
+                _ => {
+                    return Err(format!(
+                        "utilities.{name}: provide either import or both from and symbol"
+                    ));
+                }
+            }
+        }
         for mut definition in config.rule {
             definition.prepare()?;
             if let Some(level) = definition.severity {
@@ -260,7 +288,11 @@ impl TryFrom<Config> for Policy {
                     .utilities
                     .get(name)
                     .ok_or_else(|| format!("unknown utility {name}"))?;
-                definition.fix.push_str(&format!(" Use {}.", u.import));
+                if let Some(import) = &u.import {
+                    definition
+                        .fix
+                        .push_str(&format!(" Registry note (unverified): {import}."));
+                }
                 if !u.example.is_empty() {
                     definition.fix.push_str(&format!(" See {}.", u.example));
                 }
@@ -318,6 +350,7 @@ impl TryFrom<Config> for Policy {
             references,
             overrides,
             levels: config.levels,
+            level_sources: BTreeMap::new(),
             aliases: config.aliases,
             utilities: config.utilities,
             forbidden_literals: config.forbidden_literals,
@@ -350,7 +383,7 @@ impl Policy {
             .get("architecture/no-cycles")
             .is_some_and(|l| *l != Level::Off)
     }
-    fn scoped<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Rule> {
+    fn scoped<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a Rule> {
         let test = std::cell::OnceCell::new();
         self.custom.iter().filter(move |r| {
             (r.include.is_empty() || r.include.is_match(path))
@@ -361,6 +394,118 @@ impl Policy {
                     || crate::integrity::is_test_file(path))
         })
     }
+    pub(crate) fn import_restriction(
+        &self,
+        caller: &str,
+        spec: &str,
+        symbol: &str,
+    ) -> Option<(&str, bool)> {
+        let mut warning = None;
+        if self.forbidden_literals.contains(spec) {
+            match self.effective("forbidden-literal", caller).0 {
+                Level::Error => return Some(("forbidden-literal", true)),
+                Level::Warn => warning = Some(("forbidden-literal", false)),
+                Level::Off => {}
+            }
+        }
+        for r in self.scoped(caller) {
+            let id = r.definition.id.as_str();
+            let level = self.effective(id, caller).0;
+            if level == Level::Off {
+                continue;
+            }
+            let blocked = match r.definition.kind {
+                Kind::Import | Kind::Literal => r.pattern.is_match(spec),
+                Kind::Call => r.pattern.is_match(symbol),
+                Kind::ImportedCall | Kind::ForbidCall => {
+                    r.pattern.is_match(&format!("{spec}#{symbol}"))
+                }
+                _ => patterns::blocks_dependency(r, caller, spec, &self.aliases),
+            };
+            if blocked {
+                if level == Level::Error {
+                    return Some((id, true));
+                }
+                warning.get_or_insert((id, false));
+            }
+        }
+        warning
+    }
+
+    pub(crate) fn required_utility(&self, id: &str) -> Option<(&str, &str)> {
+        let r = self.custom.iter().find(|r| r.definition.id == id)?;
+        r.definition.requirement()
+    }
+
+    pub(crate) fn checked_utilities(
+        &self,
+        caller: &str,
+        query: &str,
+        lookup: impl Fn(&str, &str, &str) -> Option<bool>,
+    ) -> serde_json::Value {
+        let search = query.to_lowercase();
+        let mut rows = serde_json::Map::new();
+        for (name, item) in &self.utilities {
+            let mut row = serde_json::json!(item);
+            if !name.to_lowercase().contains(&search)
+                && !row.to_string().to_lowercase().contains(&search)
+            {
+                continue;
+            }
+            let mut status = "unresolved";
+            let mut example = false;
+            if let (Some(from), Some(symbol)) = (&item.from, &item.symbol) {
+                if let Some((rule, _)) = self.import_restriction(caller, from, symbol) {
+                    status = "restricted";
+                    row["restricted_by"] = rule.into();
+                } else if let Some(uses_helper) = lookup(from, symbol, &item.example) {
+                    status = "available";
+                    example = uses_helper;
+                }
+            }
+            row["status"] = status.into();
+            row.as_object_mut()
+                .unwrap()
+                .retain(|k, _| match k.as_str() {
+                    "from" | "import" => status == "available",
+                    "example" => example,
+                    _ => true,
+                });
+            rows.insert(name.clone(), row);
+        }
+        rows.into()
+    }
+
+    pub(crate) fn utility_routes(&self, caller: &str) -> Vec<(&str, &str)> {
+        self.scoped(caller)
+            .filter(|r| self.effective(&r.definition.id, caller).0 != Level::Off)
+            .filter_map(|r| r.definition.requirement())
+            .chain(
+                self.utilities
+                    .values()
+                    .filter_map(|u| u.from.as_deref().zip(u.symbol.as_deref())),
+            )
+            .collect()
+    }
+
+    fn scoped_fix<'a>(&self, d: &'a Definition, caller: &str) -> std::borrow::Cow<'a, str> {
+        let declared = d
+            .utility
+            .as_ref()
+            .and_then(|key| self.utilities.get(key))
+            .and_then(|u| u.from.as_deref().zip(u.symbol.as_deref()));
+        if let Some((spec, symbol)) = d.requirement().or(declared) {
+            if let Some((id, error)) = self.import_restriction(caller, spec, symbol) {
+                let level = if error { "error" } else { "warning" };
+                return format!("Review {symbol} with the policy owner. Its configured import triggers {id} ({level}) here.").into();
+            }
+            if d.kind != Kind::RequireUtility {
+                return format!("{} Configured utility: {symbol} from {spec}.", d.fix).into();
+            }
+        }
+        (&d.fix).into()
+    }
+
     fn effective(&self, id: &str, path: &str) -> (Level, Option<&Override>) {
         self.overrides
             .iter()
@@ -512,13 +657,27 @@ impl Policy {
         if self.cycles() {
             rules.push(json!({"id":"architecture/no-cycles","severity":self.level("architecture/no-cycles"),"source":config.unwrap_or("graph")}))
         }
+        if self.suggest_duplicates() && !crate::index::is_test_path(path) {
+            rules.push(json!({"id":"reuse/duplicate-logic","severity":"warn","source":"graph"}));
+        }
         for r in self.scoped(path) {
             let d = &r.definition;
             rules.push(json!({
                 "id":d.id,"severity":self.effective(&d.id,path).0,"override":self.effective(&d.id,path).1,"source":d.origin.as_deref().or(config),
-                "reason":d.reason,"fix":d.fix,"pattern":d.pattern,"utility":d.utility,
+                "reason":d.reason,"fix":self.scoped_fix(d,path),"pattern":d.pattern,"utility":d.utility,
                 "include":d.include,"exclude":d.exclude,"from":d.from,"symbol":d.symbol,"properties":d.properties,"kind":d.kind,"argument_from":d.argument_from,"argument_symbols":d.argument_symbols
             }));
+        }
+        for row in &mut rules {
+            row["level_source"] = row["override"]["origin"]
+                .as_str()
+                .or_else(|| {
+                    self.level_sources
+                        .get(row["id"].as_str()?)
+                        .map(String::as_str)
+                })
+                .or_else(|| row["source"].as_str())
+                .into();
         }
         Ok(
             json!({"path":path,"config":config,"rules":rules,"utilities":self.utilities,"aliases":self.aliases,"references":self.references_for(path).collect::<Vec<_>>()}),
@@ -569,7 +728,12 @@ impl Policy {
             let d = &r.definition;
             for c in ctx.semantic.comments() {
                 if r.pattern.is_match(c.span.source_text(ctx.source)) {
-                    out.push(Diagnostic::new(&d.id, c.span.start, &d.reason, &d.fix));
+                    out.push(Diagnostic::new(
+                        &d.id,
+                        c.span.start,
+                        &d.reason,
+                        &self.scoped_fix(d, ctx.path),
+                    ));
                 }
             }
         }
@@ -624,7 +788,20 @@ impl Policy {
                 } else {
                     continue;
                 };
-                out.push(Diagnostic::new(&d.id, offset, &d.reason, &d.fix));
+                let fix = self.scoped_fix(d, ctx.path);
+                let mut diagnostic = Diagnostic::new(&d.id, offset, &d.reason, &fix);
+                let action = match d.kind {
+                    Kind::Boundary => Some("remove-forbidden-dependency"),
+                    Kind::PublicEntrypoint => Some("use-public-entrypoint"),
+                    Kind::IsolateFeatures => Some("remove-cross-feature-import"),
+                    _ => None,
+                };
+                if let Some(action) = action
+                    && let Some(spec) = patterns::dependency(kind)
+                {
+                    diagnostic = diagnostic.with_repair(action, ctx.path, &fix, Some(spec));
+                }
+                out.push(diagnostic);
             }
         }
         if let Some(reference) = self.references_for(ctx.path).next() {

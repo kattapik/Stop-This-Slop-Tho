@@ -116,7 +116,7 @@ impl Definition {
                     self.pattern = format!("^{}$", regex::escape(&key));
                     (
                         format!("{} forbids {key} here.", self.id),
-                        format!("Remove this dependency on {key} or use the approved client."),
+                        format!("Remove this dependency on {key}."),
                     )
                 } else {
                     if self.pattern.is_empty() {

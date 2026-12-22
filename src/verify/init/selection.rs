@@ -118,7 +118,7 @@ no-non-null-assertion = "error"
     let defaults = SECTIONS
         .iter()
         .copied()
-        .filter(|key| *key != "ratchet" && parts.contains_key(key))
+        .filter(|key| !matches!(*key, "ratchet" | "utility") && parts.contains_key(key))
         .collect::<Vec<_>>()
         .join(",");
     let mut choice = base.unwrap_or(&defaults).to_owned();

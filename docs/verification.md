@@ -14,7 +14,7 @@ cancel. Neither command runs project scripts or overwrites an existing
 | --- | --- |
 | `checks` | Commands from a CI job or local manifests, with package working directories |
 | `architecture` | Existing production imports between sibling folders under `src/app`, `src`, `lib` or `app`. New dependencies between known layers warn by default. |
-| `utility` | Up to 12 named functions imported by at least two production files, with an example caller |
+| `utility` | Optional snapshot of up to 12 named functions imported by at least two production files, with an example caller |
 | `convention` | Built-in JS/TS rules for explicit `any`, debugger statements and non-null assertions |
 | `ratchet` | Current error counts per package and rule. Requires explicit selection. |
 
@@ -28,7 +28,10 @@ stst init --base architecture,utility,convention
 The JSON preview includes `packages`, `detected`, `selected`, `counts` and
 `config`. An unavailable selection stops setup. Use `--base checks` to skip
 source analysis. Without a prompt, the default includes every detected
-section except `ratchet`. Built-in checks and an existing `policy.toml`
+section except `utility` and `ratchet`. Use `--base utility` as a selection
+or include it in a comma-separated list to save the snapshot. Live
+discovery works without it. Review saved examples when files move.
+Built-in checks and an existing `policy.toml`
 still apply when you omit `convention`.
 
 **Review the counts before choosing `all` or `ratchet`.** The closest

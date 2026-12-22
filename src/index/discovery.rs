@@ -9,7 +9,8 @@ pub(crate) struct Discovery {
 
 pub(crate) fn discover(policy: &Policy, packages: &[String]) -> Result<Discovery, String> {
     let paths = crate::git::project_sources()?;
-    let (index, mut results, _) = build(paths, policy, "", None, true)?;
+    let (mut index, mut results, _) = build(paths, policy, "", None, true)?;
+    finish(&mut index, policy);
     let current = policy.summary(None);
     let architecture = if current["architecture"]["layouts"]
         .as_array()
@@ -19,7 +20,7 @@ pub(crate) fn discover(policy: &Policy, packages: &[String]) -> Result<Discovery
     } else {
         Vec::new()
     };
-    let overview = symbols::overview(&index, "", 0, UtilityScope::Production, usize::MAX);
+    let overview = symbols::overview(&index, "", 0, UtilityScope::Production, usize::MAX, None);
     let mut utilities = BTreeMap::new();
     for row in overview["utility"].as_array().into_iter().flatten() {
         let name = row["name"].as_str().unwrap_or_default();

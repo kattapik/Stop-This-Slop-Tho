@@ -7,6 +7,7 @@ mod mutation;
 mod project;
 mod ratchet;
 mod session;
+mod setup;
 mod snapshot;
 mod staged_cache;
 mod typecheck;
@@ -187,6 +188,9 @@ fn validate(plan: &Plan) -> Result<()> {
 }
 
 fn run(args: &[String]) -> Result<(u8, Value)> {
+    if args[0] == "setup" {
+        return setup::run(&args[1..]);
+    }
     if args[0] == "init" {
         return init::run(&args[1..]);
     }
@@ -436,6 +440,8 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
             println!("{v}")
         } else if args[0] == "verify" {
             project::brief(&v);
+        } else if args[0] == "setup" {
+            setup::print(&v);
         } else if args[0] == "init" {
             if let Some(labels) = v["detected"].as_object() {
                 for (name, summary) in labels {
@@ -463,6 +469,9 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
                         .or(v["reason"].as_str())
                         .unwrap_or_default()
                 );
+            }
+            if code == 0 && v["status"] != "cancelled" {
+                eprintln!("Preview shared agent instructions with stst setup agents --dry-run.");
             }
         } else {
             println!("{v:#}")
@@ -494,6 +503,9 @@ mod tests {
             "examples/native.rs",
             "examples/team.toml",
             "examples/presets/services.toml",
+            "skills/stst-mode/SKILL.md",
+            "skills/stst-review/SKILL.md",
+            "skills/stst-correct/SKILL.md",
         ] {
             assert!(
                 files.contains(Path::new(path)),
