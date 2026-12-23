@@ -95,7 +95,6 @@ stst explain src/legacy/cart.service.ts --config examples/stst.toml
 
 Prebuilt releases support Windows x64, macOS Intel and Apple Silicon, and
 Linux x64 and ARM64 (glibc). The npm package requires Node.js 18 or newer.
-These commands become available after the first release is published.
 
 ```sh
 npm install --global @yoklnwza555123/stst

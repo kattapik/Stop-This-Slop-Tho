@@ -171,8 +171,15 @@ jobs:
       - name: Generate and test formula
         run: |
           python scripts/release.py formula dist "$RUNNER_TEMP/stst.rb"
-          brew install --formula "$RUNNER_TEMP/stst.rb"
-          brew test stst
+          tap="$RUNNER_TEMP/test-tap"
+          git init "$tap"
+          mkdir -p "$tap/Formula"
+          cp "$RUNNER_TEMP/stst.rb" "$tap/Formula/stst.rb"
+          git -C "$tap" add Formula/stst.rb
+          git -C "$tap" -c user.name=CI -c user.email=ci@example.com commit -m "Test stst"
+          brew tap local/stst-test "$tap"
+          brew install local/stst-test/stst
+          brew test local/stst-test/stst
       - name: Update Homebrew tap
         env:
           TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
