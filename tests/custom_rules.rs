@@ -96,6 +96,36 @@ fn policy_errors_are_explicit() {
 }
 
 #[test]
+fn utility_notes_cannot_replace_a_rule_fix() {
+    for registry in [
+        "import = 'import { send } from \"./client\"'",
+        "from = './client'\nsymbol = 'send'\nexample = 'src/orders.ts'",
+    ] {
+        let config = format!(
+            "[utilities.client]\n{registry}\n{}utility = 'client'\n",
+            definition("global", "^fetch$")
+        );
+        let policy: Policy = toml::from_str(&config).unwrap();
+        let findings = lint("file.ts", "fetch('/')", &policy).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].fix.starts_with("Use the shared helper. "));
+        assert!(lint("file.ts", "send('/')", &policy).unwrap().is_empty());
+
+        for replacement in ["", "fix = '  '"] {
+            let invalid = config.replace("fix = \"Use the shared helper.\"", replacement);
+            let error = toml::from_str::<Policy>(&invalid)
+                .err()
+                .expect("missing fix");
+            assert!(
+                error
+                    .to_string()
+                    .contains("test/global: pattern, reason and fix")
+            );
+        }
+    }
+}
+
+#[test]
 fn policy_scopes_and_cli_work_together() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

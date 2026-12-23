@@ -64,10 +64,15 @@ impl Contracts {
                     t.print(&mut printer, oxc_codegen::Context::empty())
                 }
                 let signature = format!(
-                    "{}{}{}{}",
+                    "{}{}{}{}{}",
                     if p.readonly { "readonly " } else { "" },
                     key,
                     if p.optional { "?" } else { "" },
+                    if p.type_annotation.is_some() {
+                        ": "
+                    } else {
+                        ""
+                    },
                     printer.into_source_text()
                 );
                 shape.fields.insert(

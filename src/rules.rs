@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+mod branches;
 mod checks;
 mod definition;
 mod layers;
@@ -127,6 +128,7 @@ struct Definition {
     argument_symbols: Vec<String>,
     #[serde(default)]
     properties: Vec<String>,
+    max: Option<u32>,
     id: String,
     kind: Kind,
     #[serde(default)]
@@ -165,6 +167,7 @@ enum Kind {
     IsolateFeatures,
     SelfAssertion,
     MockSubject,
+    MaxBranches,
 }
 
 impl Definition {
@@ -284,6 +287,16 @@ impl TryFrom<Config> for Policy {
                 }
                 definition.include = scope;
             }
+            let id = &definition.id;
+            if !valid_id(id) || !ids.insert(id.clone()) {
+                return Err(format!("invalid, reserved or repeated rule id {id:?}"));
+            }
+            if [&definition.pattern, &definition.reason, &definition.fix]
+                .iter()
+                .any(|s| s.trim().is_empty())
+            {
+                return Err(format!("{id}: pattern, reason and fix must be non-empty"));
+            }
             if let Some(name) = &definition.utility {
                 let u = config
                     .utilities
@@ -297,16 +310,6 @@ impl TryFrom<Config> for Policy {
                 if !u.example.is_empty() {
                     definition.fix.push_str(&format!(" See {}.", u.example));
                 }
-            }
-            let id = &definition.id;
-            if !valid_id(id) || !ids.insert(id.clone()) {
-                return Err(format!("invalid, reserved or repeated rule id {id:?}"));
-            }
-            if [&definition.pattern, &definition.reason, &definition.fix]
-                .iter()
-                .any(|s| s.trim().is_empty())
-            {
-                return Err(format!("{id}: pattern, reason and fix must be non-empty"));
             }
             custom.push(Rule {
                 pattern: Regex::new(&definition.pattern).map_err(|e| format!("{id}: {e}"))?,
@@ -667,7 +670,7 @@ impl Policy {
             rules.push(json!({
                 "id":d.id,"severity":self.effective(&d.id,path).0,"override":self.effective(&d.id,path).1,"source":d.origin.as_deref().or(config),
                 "reason":d.reason,"fix":self.scoped_fix(d,path),"pattern":d.pattern,"utility":d.utility,
-                "include":d.include,"exclude":d.exclude,"from":d.from,"symbol":d.symbol,"properties":d.properties,"kind":d.kind,"argument_from":d.argument_from,"argument_symbols":d.argument_symbols
+                "include":d.include,"exclude":d.exclude,"from":d.from,"symbol":d.symbol,"properties":d.properties,"kind":d.kind,"argument_from":d.argument_from,"argument_symbols":d.argument_symbols,"max":d.max
             }));
         }
         for row in &mut rules {
@@ -737,6 +740,16 @@ impl Policy {
                         &self.scoped_fix(d, ctx.path),
                     ));
                 }
+            }
+        }
+        let mut counts = None;
+        for r in &active {
+            let d = &r.definition;
+            if let Some(max) = d.max {
+                let counts =
+                    counts.get_or_insert_with(|| branches::count_branches(ctx.semantic.nodes()));
+                let fix = self.scoped_fix(d, ctx.path);
+                branches::check(ctx, counts, max, &d.id, &d.reason, &fix, out);
             }
         }
         for node in ctx.semantic.nodes().iter() {

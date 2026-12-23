@@ -3,12 +3,12 @@ name: stst-mode
 description: Use when implementing a feature, fixing a bug or refactoring code in a project that uses STST. Check file policy, reuse existing APIs and verify the change. For review-only requests use stst-review.
 ---
 
-Work from the project root. Use the project's STST executable and read its text output.
+Use the project's STST executable from the repository root.
 
-1. Before the first edit to each source file, run `stst context <file>` with its repository-relative path. Read the referenced example, callers and nearby tests. Use `stst explain <file>` if the effective rule is unclear.
-2. Before adding JS/TS behavior, run `stst context --utility --for <file>`. Narrow a long list with `stst context --utility <name> --for <file>`. Add `--tests` for test helpers. Check the candidate's signature, behavior and public import path. If none fits, search nearby code before writing a new helper.
-3. Make the smallest change that satisfies the request. Cover the failure and a nearby valid case. Preserve unrelated edits.
-4. Inspect `stst context --checks` and the scripts it references before running trusted commands. Run focused tests, then `stst verify`. For a branch with a supplied trusted base, use `stst verify --base <commit>`.
-5. Fix the cause of a finding and rerun the affected check. Never weaken tests, add suppressions or raise baselines to pass. If a tool is missing, a command is untrusted or verification is incomplete, report the gap. Stop retrying identical inputs.
+1. Before editing each source file, read `stst context <file>`, its examples, callers and nearby tests. Use `stst explain <file>` for unclear levels.
+2. Before adding JS/TS behavior, run `stst context --utility --for <file>`. Narrow by name or add `--tests` for test helpers. Verify the public import, signature and behavior at a real caller. Search nearby code if no match fits.
+3. Preserve unrelated edits. Cover the failure and a similar valid case. For recurring mistakes, use `stst-correct` and leave policy activation to human review.
+4. Inspect `stst context --checks` and referenced scripts before executing project code, including staged proof runs. Pin the agreed base with `--base <commit>` when supplied. Run focused tests, then `stst verify`.
+5. With a proof profile, use `stst preserve <check>` for refactors, `stst prove <check>` for new regression cases or `stst challenge <check>` for multi-file fixes. Report uncovered edits and paths outside the suite. Lack of evidence alone is no reason to delete an edit.
 
-Report the behavior changed, checks run and remaining failures. Distinguish a focused run from full verification.
+Fix the cause and rerun affected checks when inputs change. Never weaken tests, suppress findings or raise baselines to pass. Report behavior changes, focused and full results separately, failures, missing tools and untrusted or incomplete checks.

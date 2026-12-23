@@ -46,6 +46,9 @@ pub(super) fn native(staged: bool) -> Result<(u8, Value, bool)> {
     };
     let doc: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
     let checks = doc.contains_key("checks");
+    if doc.contains_key("proof") || doc.contains_key("replay") {
+        validate_checks(&parse_plan(&text)?)?;
+    }
     if !checks
         && ["jobs", "ci", "defaults", "contract_checks"]
             .iter()
@@ -107,6 +110,81 @@ pub(super) fn report_code(report: &crate::Report) -> u8 {
     }
 }
 
+#[derive(Default, Serialize)]
+struct CheckCounts {
+    total: usize,
+    pass: usize,
+    fail: usize,
+    warning: usize,
+    incomplete: usize,
+    out_of_scope: usize,
+    off: usize,
+}
+
+pub(super) fn summarize(v: &mut Value, staged: bool) {
+    let mut counts = CheckCounts::default();
+    for check in v["checks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+    {
+        counts.total += 1;
+        match check["status"].as_str() {
+            Some("pass") => counts.pass += 1,
+            Some("fail") => counts.fail += 1,
+            Some("warning") => counts.warning += 1,
+            Some("off") => counts.off += 1,
+            Some("out_of_scope") => counts.out_of_scope += 1,
+            _ => counts.incomplete += 1,
+        }
+    }
+    let blocked = v["phase"] == "integrity";
+    if staged && blocked {
+        v["scope"] = json!("staged");
+    }
+    let commands = if blocked {
+        "blocked_integrity"
+    } else if staged {
+        "not_run_staged"
+    } else if counts.total > counts.off + counts.out_of_scope {
+        "reported"
+    } else if v.get("plan").is_some() {
+        "no_enabled_checks"
+    } else if v.get("checked").is_none() {
+        "unconfirmed"
+    } else if v["status"] == "incomplete" {
+        "not_run_incomplete"
+    } else {
+        "not_configured"
+    };
+    let integrity = v["integrity"]["status"].as_str().unwrap_or(
+        if commands == "unconfirmed" || v.get("checks").is_none() {
+            "unconfirmed"
+        } else {
+            "not_run"
+        },
+    );
+    v["summary"] = json!({
+        "checks": counts,
+        "project_commands": commands,
+        "integrity": {"status": integrity, "base": v["integrity"]["base"]}
+    });
+    if v.get("next").is_none() {
+        let next = if v["status"] == "incomplete" {
+            "Resolve incomplete checks and repeat the same command."
+        } else if staged && v["status"] == "fail" {
+            "Stage the fixes and repeat stst verify --staged."
+        } else if staged {
+            "Run stst verify for working-tree checks."
+        } else if v["scope"] == "focused" {
+            "Repeat stst verify without --changed or --quick for the full plan."
+        } else {
+            return;
+        };
+        v["next"] = json!(next);
+    }
+}
+
 fn short(text: &str, limit: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= limit {
@@ -139,6 +217,8 @@ pub(super) fn brief(v: &Value) {
             issues.push(row)
         }
     }
+    let source_warnings = warnings.len();
+    let mut source_issues = issues.len();
     for (id, row) in v["checks"].as_object().into_iter().flatten() {
         let status = row["status"].as_str().unwrap_or("incomplete");
         match status {
@@ -156,7 +236,7 @@ pub(super) fn brief(v: &Value) {
         let mut message = format!("{} {id}  {}", status.to_uppercase(), short(detail, 180));
         if let Some(program) = row["program"].as_str() {
             message.push_str(&format!(
-                "\n  Check the {program} output for {id} and rerun stst verify."
+                "\n  Check the {program} output for {id} and repeat the same command."
             ));
         }
         if status == "warning" {
@@ -172,6 +252,7 @@ pub(super) fn brief(v: &Value) {
             .flatten()
             .filter_map(Value::as_str),
     ) {
+        source_issues += 1;
         issues.insert(0, format!("INCOMPLETE  {}", short(reason, 220)));
     }
     let total = issues.len() + warnings.len();
@@ -179,10 +260,14 @@ pub(super) fn brief(v: &Value) {
         println!("{line}");
     }
     let scope = match v["scope"].as_str() {
+        Some("staged") if v["phase"] == "integrity" => "staged integrity",
+        _ if v["phase"] == "integrity" => "integrity",
         Some("staged") => "staged changes",
         Some("focused") => "affected checks",
-        _ if v["phase"] == "integrity" => "integrity",
-        _ => "full project",
+        Some("full") if v.get("plan").is_none() => "project sources",
+        Some("full") if v.get("checked").is_none() => "full plan",
+        Some("full") => "full project",
+        _ => "verification",
     };
     let status = v["status"].as_str().unwrap_or("incomplete").to_uppercase();
     let mut parts = vec![format!("{status}  {scope}")];
@@ -197,6 +282,24 @@ pub(super) fn brief(v: &Value) {
         };
         parts.push(format!("{n} {label} file{}", if n == 1 { "" } else { "s" }));
     }
+    let summary = &v["summary"];
+    if let Some(integrity) = summary["integrity"]["status"].as_str()
+        && v["phase"] != "integrity"
+    {
+        parts.push(format!("Integrity {}", integrity.replace('_', " ")));
+    }
+    let commands = match summary["project_commands"].as_str() {
+        Some("not_run_staged") => "Project commands not run (index only)",
+        Some("blocked_integrity") => "Project commands blocked by integrity",
+        Some("not_configured") => "No project commands configured",
+        Some("not_run_incomplete") => "Project commands not run (incomplete verification)",
+        Some("unconfirmed") => "Project commands unconfirmed",
+        Some("no_enabled_checks") => "No enabled project commands",
+        _ => "",
+    };
+    if !commands.is_empty() {
+        parts.push(commands.into());
+    }
     if !passed.is_empty() {
         let names = passed
             .iter()
@@ -209,7 +312,18 @@ pub(super) fn brief(v: &Value) {
         } else {
             String::new()
         };
-        parts.push(format!("Passed: {names}{extra}"));
+        parts.push(format!("{} passed ({names}{extra})", passed.len()));
+    }
+    for (key, label) in [
+        ("fail", "failed"),
+        ("warning", "with warnings"),
+        ("incomplete", "incomplete"),
+        ("out_of_scope", "out of scope"),
+        ("off", "off"),
+    ] {
+        if let Some(count) = summary["checks"][key].as_u64().filter(|n| *n > 0) {
+            parts.push(format!("{count} {label}"));
+        }
     }
     if v.get("baseline").is_some() || v.get("ratchet").is_some() {
         parts.push("baseline checked".into());
@@ -217,27 +331,28 @@ pub(super) fn brief(v: &Value) {
     if v["ratchet"]["can_lower"] == true {
         parts.push("Lower limits with stst baseline --lower".into());
     }
-    if !issues.is_empty() {
+    if source_issues > 0 {
         let kind = if status == "INCOMPLETE" {
             "issue"
         } else {
             "error"
         };
         parts.push(format!(
-            "{} {kind}{}",
-            issues.len(),
-            if issues.len() == 1 { "" } else { "s" }
+            "{source_issues} {kind}{}",
+            if source_issues == 1 { "" } else { "s" }
         ));
     }
     if total > 5 {
         parts.push(format!("+{} more (--json)", total - 5));
     }
-    if !warnings.is_empty() {
+    if source_warnings > 0 {
         parts.push(format!(
-            "{} warning{}",
-            warnings.len(),
-            if warnings.len() == 1 { "" } else { "s" }
+            "{source_warnings} warning{}",
+            if source_warnings == 1 { "" } else { "s" }
         ));
+    }
+    if let Some(next) = v["next"].as_str() {
+        parts.push(next.into());
     }
     println!("{}", parts.join(" | "));
 }

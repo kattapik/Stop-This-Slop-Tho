@@ -25,14 +25,22 @@ stst init --dry-run --base all --json
 stst init --base architecture,utility,convention
 ```
 
-The JSON preview includes `languages`, `packages`, `detected`, `selected`, `counts` and
-`config`. An unavailable selection stops setup. Use `--base checks` to skip
-source analysis. Without a prompt, the default includes every detected
+The JSON preview includes `languages`, `packages`, `detected`, `selected`, `counts`,
+`runners` and `config`. An unavailable selection stops setup. Use `--base checks`
+to skip policy inference. Without a prompt, the default includes every detected
 section except `utility` and `ratchet`. Use `--base utility` as a selection
 or include it in a comma-separated list to save the snapshot. Live
 discovery works without it. Review saved examples when files move.
 Built-in checks and an existing `policy.toml`
 still apply when you omit `convention`.
+
+Selecting checks also discovers [proof runners](proof.md#configure-a-check).
+STST reads test files and manifests without executing them. Existing project
+scripts and CI steps stay in the plan. When a standalone suite needs a
+command, STST can reference the built-in runner with `suite = "node"`
+under `[checks.node]`. Running `verify` then collects named results from that
+suite. With an existing plan, preview `stst init --proof --dry-run`, then
+use `stst init --proof` to append missing profiles only.
 
 **Review the counts before choosing `all` or `ratchet`.** The closest
 configured package owns each finding. A missing limit means zero. A fix
@@ -166,6 +174,13 @@ rules, add `extends = "policy.toml"` at the top of `stst.toml`.
 - `--config` runs the named command plan alone. Use `--base` for an
   explicit trusted commit with the default plan.
 
+For a test command that emits individual case IDs, declare `proof_sources`
+and `proof_tests` to [compare behavior across revisions](proof.md).
+These comparisons run only when requested. Both `stst preserve --staged`
+and `stst prove --staged` execute the trusted command in temporary
+directories using index contents. `stst verify --staged` remains a static
+check and never starts the configured commands.
+
 The default file is [stst.toml](../stst.toml). This shorter example runs
 only the Rust test suite.
 
@@ -203,6 +218,56 @@ evidence or no enabled work. A warning stays visible. Off entries never
 count as passed. An ordinary command must return 0 for success, 1 for
 failure or another code for incomplete work. Wrap tools with other exit
 conventions in a project script. A zero exit only proves command success.
+
+## Trace consumers
+
+```sh
+stst verify --staged --impact
+stst verify --quick --impact --json
+stst verify --base HEAD --impact
+```
+
+Suppose `packages/core` removes `Receipt.total`. An unchanged caller in
+`packages/ui` still reads `row.total` in `summary(row: Receipt)`. An
+integrity block can include these lines before any project commands run.
+
+```text
+  Receipt.total in packages/ui/src/summary.ts:2 summary() (unchanged) | ui not run
+  packages/core -> packages/middle (unchanged) | no declared check
+  packages/core -> packages/middle -> packages/ui (unchanged) | ui not run
+```
+
+`--impact` explains the existing selection. It adds no commands or
+exceptions. For staged runs the plan, manifests, project references and
+TypeScript callers all come from the index. With no first commit, every
+indexed path counts as new and there is no trusted contract comparison.
+Review the original interface and call sites, then restore compatibility
+or follow the [reviewed consumer plan](integrity.md#verify-intentional-contract-changes).
+
+Every `verify --json` report includes `summary`. `summary.checks` counts
+reported command rows by status. `incomplete` includes stale results.
+`summary.project_commands` distinguishes a reported result from a staged
+or blocked run. `summary.integrity` identifies the comparison and its base
+when available. An empty `checks` object does not mean tests passed.
+
+With `--impact`, inspect these additional fields.
+
+| Field | Meaning |
+| --- | --- |
+| `impact.inputs` | Git changes plus paths supplied with `--changed`. With `--config`, only the supplied paths are available. `unmapped` lists inputs outside discovered packages. |
+| `impact.selection` | Explains focused execution, widening for unknown inputs or contract checks, and stops before execution. |
+| `impact.consumers` | One shortest path from each changed package to each reachable dependent. `via` labels workspace dependencies and TypeScript references. |
+| `impact.usages` | Possible references to a changed field with path, location, function when known and the exact `discovery` arguments to look up helpers in the working tree. |
+| `changed` | Whether Git reported changes to the consumer package or file. `null` means no comparison was available. |
+| `checks` on each row | Outcomes for original declared inputs associated with the package or covering the file. An empty map means no matching declaration. A command can pass without exercising the code. |
+
+Field tracing uses direct named imports, including aliases, and explicit
+parameter or variable types. It matches relative paths and workspace names.
+Package exports, re-exports, inferred types, dynamic keys, destructuring and
+external consumers can hide uses. An empty result cannot establish safety.
+`field_scan` distinguishes a search with zero matches from a run with no
+field finding to trace. The optional search reads TypeScript sources when
+there is a field finding. Unreadable evidence makes the run incomplete.
 
 ## Match a GitHub Actions job
 

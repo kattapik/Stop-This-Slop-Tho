@@ -48,7 +48,7 @@ struct Edit {
     block: String,
 }
 
-fn read(file: &str) -> Result<Option<String>> {
+pub(super) fn read(file: &str) -> Result<Option<String>> {
     let mut dir = std::path::PathBuf::new();
     for component in Path::new(file).parent().unwrap() {
         dir.push(component);
@@ -226,6 +226,20 @@ impl Edit {
         }
         Ok(())
     }
+}
+
+pub(super) fn append_plan(before: &str, after: &str) -> Result<()> {
+    if !after.starts_with(before) {
+        return Err("proof setup must preserve the existing plan".into());
+    }
+    Edit {
+        file: "stst.toml".into(),
+        before: Some(before.into()),
+        after: Some(after.into()),
+        action: Action::Append,
+        block: String::new(),
+    }
+    .apply()
 }
 
 fn detected(file: &str, dir: &str) -> Result<bool> {

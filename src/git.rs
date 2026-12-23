@@ -31,11 +31,20 @@ pub(crate) fn staged_policy(root: &Path, path: &str) -> Result<String, String> {
         .args(["cat-file", "blob", &format!(":{path}")])
         .output()
         .map_err(|e| format!("cannot read staged policy {path}: {e}"))?;
-    String::from_utf8(checked(output, "cat-file")?)
-        .map_err(|_| format!("{path}: staged policy is not UTF-8"))
+    let bytes = checked(output, "cat-file")?;
+    // Only empty blobs can be intent-to-add placeholders.
+    if bytes.is_empty()
+        && entries(&index_diff(root, &[path])?, |p| p == Path::new(path))?.is_empty()
+    {
+        return Err(format!("{path}: policy is not staged"));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{path}: staged policy is not UTF-8"))
 }
 
-fn entries(diff: &[u8]) -> Result<Vec<(&str, &str)>, String> {
+fn entries(
+    diff: &[u8],
+    mut include: impl FnMut(&Path) -> bool,
+) -> Result<Vec<(&str, &str)>, String> {
     if diff.is_empty() {
         return Ok(Vec::new());
     }
@@ -56,6 +65,9 @@ fn entries(diff: &[u8]) -> Result<Vec<(&str, &str)>, String> {
         }
         let path =
             std::str::from_utf8(path).map_err(|_| "staged path is not valid UTF-8".to_string())?;
+        if !include(Path::new(path)) {
+            continue;
+        }
         match (status, mode) {
             ("U", _) => return Err(format!("unresolved index conflict at {path:?}")),
             ("A" | "M" | "T", "100644" | "100755") => {
@@ -131,34 +143,33 @@ pub(crate) fn blobs(root: &Path, entries: Vec<(&str, &str)>) -> Result<Vec<File>
 }
 
 pub(crate) fn all_sources(root: &Path) -> Result<Vec<File>, String> {
-    let output = git(root)
-        .args(["ls-files", "--stage", "--full-name", "-z", "--", ":/"])
-        .output()
-        .map_err(|e| format!("cannot enumerate staged files: {e}"))?;
-    let raw = checked(output, "ls-files")?;
-    let text = std::str::from_utf8(&raw).map_err(|_| "expected UTF-8 index paths")?;
-    let mut sources = Vec::new();
-    for entry in text.split_terminator('\0') {
-        let (header, path) = entry.split_once('\t').ok_or("invalid index entry")?;
-        if !super::supported(Path::new(path)) {
-            continue;
-        }
-        let mut fields = header.split(' ');
-        match (fields.next(), fields.next(), fields.next()) {
-            (Some("100644" | "100755"), Some(oid), Some("0")) => sources.push((path, oid)),
-            _ => return Err(format!("unsupported index entry {path:?}")),
-        }
-    }
-    blobs(root, sources)
+    index_files(root, super::supported)
 }
 
-pub fn staged(root: &Path, config: Option<&str>) -> Result<(Vec<File>, super::Policy), String> {
-    let (policy, _, sources) = match config {
-        Some(path) => crate::policy_files::load(path, |p| staged_policy(root, p))?,
-        None => (super::Policy::default(), String::new(), Default::default()),
-    };
+pub(crate) fn index_files(
+    root: &Path,
+    include: impl FnMut(&Path) -> bool,
+) -> Result<Vec<File>, String> {
+    let diff = index_diff(root, &[])?;
+    blobs(root, entries(&diff, include)?)
+}
+
+fn index_diff(root: &Path, paths: &[&str]) -> Result<Vec<u8>, String> {
+    // A cached diff against the empty tree lists the whole commit, excluding
+    // intent-to-add entries that ls-files reports as ordinary empty blobs.
+    let output = git(root)
+        .args(["hash-object", "-t", "tree", "--stdin"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot compute the empty Git tree ID: {e}"))?;
+    let tree = String::from_utf8(checked(output, "hash-object")?).map_err(|e| e.to_string())?;
+    staged_diff(root, Some(tree.trim()), paths)
+}
+
+fn staged_diff(root: &Path, base: Option<&str>, paths: &[&str]) -> Result<Vec<u8>, String> {
     let output = git(root)
         .args([
+            "--literal-pathspecs",
             "diff",
             "--cached",
             "--raw",
@@ -169,12 +180,22 @@ pub fn staged(root: &Path, config: Option<&str>) -> Result<(Vec<File>, super::Po
             "--ignore-submodules=none",
             "--ita-invisible-in-index",
             "--no-ext-diff",
-            "--",
         ])
+        .args(base)
+        .arg("--")
+        .args(paths)
         .output()
         .map_err(|err| format!("could not run git diff: {err}"))?;
-    let diff = checked(output, "diff --cached")?;
-    let mut entries = entries(&diff)?;
+    checked(output, "diff --cached")
+}
+
+pub fn staged(root: &Path, config: Option<&str>) -> Result<(Vec<File>, super::Policy), String> {
+    let (policy, _, sources) = match config {
+        Some(path) => crate::policy_files::load(path, |p| staged_policy(root, p))?,
+        None => (super::Policy::default(), String::new(), Default::default()),
+    };
+    let diff = staged_diff(root, None, &[])?;
+    let mut entries = entries(&diff, |_| true)?;
     if entries.iter().any(|(path, _)| sources.contains(*path))
         || ((policy.needs_index())
             && entries
@@ -245,7 +266,7 @@ pub(crate) fn changes(root: &Path, base: &str, staged: bool) -> Result<ChangeSet
         "--ignore-submodules=none",
     ];
     if staged {
-        args.push("--cached")
+        args.extend(["--cached", "--ita-invisible-in-index"]);
     }
     args.extend([commit.trim(), "--"]);
     let (raw, others) = thread::scope(|scope| {
@@ -403,12 +424,9 @@ pub(crate) fn project_sources() -> Result<std::collections::BTreeSet<String>, St
 }
 
 pub(crate) fn staged_config() -> Result<(Option<&'static str>, bool), String> {
-    let out = git(Path::new("."))
-        .args(["ls-files", "--cached", "--", "stst.toml", "policy.toml"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let names = checked(out, "ls-files")?;
-    let exists = |p: &str| Ok(names.split(|b| *b == b'\n').any(|s| s == p.as_bytes()));
+    let diff = index_diff(Path::new("."), &["stst.toml", "policy.toml"])?;
+    let names = entries(&diff, |_| true)?;
+    let exists = |p: &str| Ok(names.iter().any(|(name, _)| *name == p));
     Ok((
         crate::policy_files::discover(exists, |p| staged_policy(Path::new("."), p))?,
         exists("stst.toml")?,

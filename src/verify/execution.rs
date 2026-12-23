@@ -32,8 +32,17 @@ pub(super) fn command(argv: &[String], c: &Check) -> Command {
     cmd
 }
 pub(super) fn capture(
+    cmd: Command,
+    timeout: u64,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    capture_limited(cmd, timeout, 65536)
+}
+
+/// Return at most `limit + 1` bytes, so that callers can detect an oversized report.
+pub(super) fn capture_limited(
     mut cmd: Command,
     timeout: u64,
+    limit: u64,
 ) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
     let mut output = tempfile::tempfile()?;
     let mut child = cmd.stdout(output.try_clone()?).spawn()?;
@@ -53,11 +62,21 @@ pub(super) fn capture(
     };
     output.rewind()?;
     let mut bytes = vec![];
-    output.take(65537).read_to_end(&mut bytes)?;
+    output.take(limit + 1).read_to_end(&mut bytes)?;
     Ok((status, bytes))
 }
 fn invoke(c: &Check) -> std::io::Result<Value> {
     let start = Instant::now();
+    if c.bundled.is_some() {
+        let results = suite::run_in(Path::new("."), c).map_err(std::io::Error::other)?;
+        let pass = results.failed.is_empty();
+        let mut row = json!({"status":if pass {"pass"} else {"fail"}, "exit":u8::from(!pass),
+            "elapsed_ms":start.elapsed().as_millis(),"cases":results});
+        if !pass {
+            row["reason"] = json!(format!("Failed test: {}", results.failed[0]));
+        }
+        return Ok(row);
+    }
     let mut cmd = command(&c.command, c);
     let mut log = tempfile::tempfile()?;
     cmd.stderr(log.try_clone()?);

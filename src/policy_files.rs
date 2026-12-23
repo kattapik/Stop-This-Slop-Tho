@@ -82,6 +82,8 @@ fn visit(
             "ratchet",
             "suppressions",
             "checks",
+            "proof",
+            "replay",
             "defaults",
             "jobs",
             "contract_checks",
@@ -193,6 +195,8 @@ pub(crate) fn discover(
                 "ratchet"
                     | "suppressions"
                     | "checks"
+                    | "proof"
+                    | "replay"
                     | "defaults"
                     | "jobs"
                     | "contract_checks"

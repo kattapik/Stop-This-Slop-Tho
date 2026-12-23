@@ -1,4 +1,5 @@
 use super::*;
+use super::{proof_files::Files, suite::Evidence};
 use oxc_ast::AstKind;
 use oxc_span::GetSpan;
 use std::collections::BTreeSet;
@@ -66,58 +67,13 @@ fn faults(path: &Path, prior: &str, source: &str, all: bool) -> Result<Vec<Fault
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Evidence {
-    passed: Vec<String>,
-    failed: Vec<String>,
-}
-impl Evidence {
-    fn names(&self) -> Result<BTreeSet<&str>> {
-        let names: BTreeSet<_> = self
-            .passed
-            .iter()
-            .chain(&self.failed)
-            .map(String::as_str)
-            .collect();
-        if names.is_empty()
-            || names.iter().any(|s| s.trim().is_empty())
-            || names.len() != self.passed.len() + self.failed.len()
-        {
-            return Err("expected unique nonempty test IDs".into());
-        }
-        Ok(names)
-    }
-}
-
-type Files = BTreeMap<PathBuf, Vec<u8>>;
-
 fn trial(check: &Check, files: &Files, fault: Option<&Fault>) -> Result<Evidence> {
-    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    for (path, bytes) in files {
-        let dest = temp.path().join(path);
-        fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-        if let Some(f) = fault.filter(|f| f.path == *path) {
-            let mut source = String::from_utf8(bytes.clone()).map_err(|e| e.to_string())?;
-            source.replace_range(f.offset..f.offset + f.from.len(), &format!(" {} ", f.to));
-            fs::write(dest, source).map_err(|e| e.to_string())?;
-        } else {
-            fs::write(dest, bytes).map_err(|e| e.to_string())?
-        }
-    }
-    let mut cmd = execution::command(&check.command, check);
-    cmd.current_dir(temp.path().join(check.cwd()));
-    let (status, bytes) = execution::capture(cmd, check.timeout()).map_err(|e| e.to_string())?;
-    if bytes.len() > 65536 {
-        return Err("test report exceeds 64 KiB".into());
-    }
-    let evidence: Evidence = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("expected test report on stdout: {e}"))?;
-    evidence.names()?;
-    if status.code() != Some(i32::from(!evidence.failed.is_empty())) {
-        return Err("runner exit and test report disagree".into());
-    }
-    Ok(evidence)
+    let Some(f) = fault else {
+        return suite::run(check, files, None);
+    };
+    let mut source = String::from_utf8(files[&f.path].clone()).map_err(|e| e.to_string())?;
+    source.replace_range(f.offset..f.offset + f.from.len(), &format!(" {} ", f.to));
+    suite::run(check, files, Some((&f.path, source.as_bytes())))
 }
 
 pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {

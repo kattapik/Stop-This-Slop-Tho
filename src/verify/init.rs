@@ -1,8 +1,9 @@
+mod runners;
 mod selection;
 use super::{ci::Ci, *};
 use std::{collections::BTreeSet, io::Write};
 
-const USAGE: &str = "usage: stst init [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json] [--check NAME --input PATH [--input PATH ...] -- PROGRAM [ARG ...]]";
+const USAGE: &str = "usage: stst init [--proof] [--base checks,architecture,utility,convention,ratchet | all] [--job NAME] [--dry-run] [--json] [--check NAME --input PATH [--input PATH ...] -- PROGRAM [ARG ...]]";
 
 struct ExplicitCheck {
     name: String,
@@ -23,6 +24,9 @@ struct Starter {
 #[serde(untagged)]
 enum StarterCheck {
     Root(Vec<String>),
+    Suite {
+        suite: String,
+    },
     Package {
         command: Vec<String>,
         cwd: String,
@@ -356,12 +360,16 @@ fn native_root_file(path: &Path, name: &str, go: bool, python: bool) -> bool {
 }
 
 fn render(plan: Starter) -> Result<String> {
-    let text = toml::to_string(&plan).map_err(|e| e.to_string())?;
-    validate(&parse_plan(&text)?)?;
-    Ok(text)
+    // Validate the assembled plan once, after attaching its proof profiles.
+    toml::to_string(&plan).map_err(|e| e.to_string())
 }
 
-fn generate(job: Option<&str>, dirs: &[String], explicit: Option<ExplicitCheck>) -> Result<String> {
+fn generate(
+    job: Option<&str>,
+    dirs: &[String],
+    explicit: Option<ExplicitCheck>,
+    discovered: &runners::Discovery,
+) -> Result<String> {
     if let Some(ExplicitCheck {
         name,
         command,
@@ -549,6 +557,9 @@ fn generate(job: Option<&str>, dirs: &[String], explicit: Option<ExplicitCheck>)
             }
         }
     }
+    if ci.is_none() {
+        discovered.ordinary_checks(&mut checks);
+    }
     if checks.is_empty() {
         return Ok(String::new());
     }
@@ -568,22 +579,46 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
     let mut base = None;
     let mut job = None;
     let mut preview = false;
+    let mut proof = false;
     let mut name = None;
     let mut inputs = Vec::new();
+    let mut sources = Vec::new();
+    let mut tests = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
             "--dry-run" => preview = true,
+            "--proof" if !proof => proof = true,
             "--base" if base.is_none() => {
                 base = Some(args.next().ok_or("missing base sections")?.as_str())
             }
             "--job" if job.is_none() => job = Some(args.next().ok_or("missing job name")?.as_str()),
             "--check" if name.is_none() => name = Some(args.next().ok_or("missing check name")?),
+            "--source" | "--tests" => {
+                let path = args
+                    .next()
+                    .filter(|p| !p.starts_with("--"))
+                    .ok_or("missing proof path")?;
+                let list = if arg == "--source" {
+                    &mut sources
+                } else {
+                    &mut tests
+                };
+                list.push(relative_name(Path::new(path))?);
+            }
             "--input" => inputs.push(relative_name(Path::new(
                 args.next().ok_or("missing input path")?,
             ))?),
             _ => return Err(USAGE.into()),
         }
+    }
+    if !sources.is_empty() || !tests.is_empty() {
+        if !proof || job.is_some() || base.is_some() || sources.is_empty() || tests.is_empty() {
+            return Err("use --proof --check NAME --source PATH --tests PATH [--input SUPPORT] -- PROGRAM [ARG ...]".into());
+        }
+        let id = name.ok_or("missing --check NAME")?;
+        let argv = command.ok_or("missing -- PROGRAM for the proof runner")?;
+        return runners::custom(id, argv, sources, tests, inputs, preview);
     }
     let explicit = match (name, command) {
         (Some(name), Some(command)) if !command.is_empty() && !inputs.is_empty() => {
@@ -610,20 +645,51 @@ pub(super) fn run(args: &[String]) -> Result<(u8, Value)> {
         }
     };
     let path = Path::new("stst.toml");
+    if proof {
+        if explicit.is_some() || base.is_some() || job.is_some() {
+            return Err("use --proof alone with optional --dry-run or --json".into());
+        }
+        if let Some(prior) = setup::read("stst.toml")? {
+            return runners::upgrade(prior, preview);
+        }
+    }
     if !preview && path.is_dir() {
         return Err("stst.toml is a directory, expected a file".into());
     }
     if !preview && path.try_exists().map_err(|e| e.to_string())? {
         return Ok((
             0,
-            json!({"version":1,"status":"exists","path":path,"next":"Existing stst.toml left unchanged. Use stst init --dry-run to preview."}),
+            json!({"version":1,"status":"exists","path":path,"next":"Existing stst.toml left unchanged. Use stst init --proof --dry-run to preview adding proof runners."}),
         ));
     }
-    let mut result = selection::prepare(job, base, !preview && !json && base.is_none(), explicit)?;
+    let mut result = selection::prepare(
+        job,
+        base,
+        !proof && !preview && !json && base.is_none(),
+        explicit,
+    )?;
     if result["status"] == "cancelled" {
         return Ok((0, result));
     }
-    let config = result["config"].as_str().unwrap();
+    if proof
+        && !result["runners"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["status"] == "configured")
+    {
+        result["status"] = json!("incomplete");
+        result["reason"] = json!(
+            "No compatible suite found. Configure a custom proof runner with separate source and test paths."
+        );
+        return Ok((2, result));
+    }
+    save(result, preview)
+}
+
+fn save(mut result: Value, preview: bool) -> Result<(u8, Value)> {
+    let config = result["config"].as_str().ok_or("missing generated plan")?;
+    let path = Path::new("stst.toml");
     if !preview {
         let mut file = tempfile::NamedTempFile::new_in(".").map_err(|e| e.to_string())?;
         file.write_all(config.as_bytes())

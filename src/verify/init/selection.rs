@@ -16,18 +16,28 @@ pub(super) fn prepare(
     };
     let mut parts = BTreeMap::new();
     let mut labels = BTreeMap::new();
+    let mut discovery = runners::Discovery::default();
     if base.is_none_or(|s| s == "all" || s.split(',').any(|v| v.trim() == "checks"))
         || job.is_some()
     {
-        let checks = generate(job, &packages, explicit)?;
+        if explicit.is_none() {
+            discovery = runners::discover(&packages)?;
+        }
+        let mut checks = generate(job, &packages, explicit, &discovery)?;
+        if !discovery.profiles.is_empty() {
+            checks.push('\n');
+            checks.push_str(&discovery.section()?);
+        }
         if !checks.is_empty() {
             let doc: toml::Table = toml::from_str(&checks).map_err(|e| e.to_string())?;
-            let names = doc["checks"]
-                .as_table()
-                .unwrap()
-                .keys()
+            let mut names = doc
+                .get("checks")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flat_map(|checks| checks.keys())
                 .cloned()
                 .collect::<Vec<_>>();
+            names.extend(discovery.profiles.keys().map(|id| format!("proof {id}")));
             labels.insert("checks", names.join(", "));
             parts.insert("checks", checks);
         }
@@ -206,9 +216,11 @@ no-non-null-assertion = "error"
     load_policy(&config)?;
     if selected.contains(&"checks") {
         validate(&parse_plan(&config)?)?;
+    } else {
+        discovery.reports.clear();
     }
     Ok(
-        json!({"version":1,"path":"stst.toml","config":config,"detected":labels,"selected":selected,"packages":packages,"languages":languages,"counts":counts}),
+        json!({"version":1,"path":"stst.toml","config":config,"runners":discovery.reports,"detected":labels,"selected":selected,"packages":packages,"languages":languages,"counts":counts}),
     )
 }
 

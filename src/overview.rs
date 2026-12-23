@@ -57,6 +57,12 @@ pub(crate) fn show(
             let doc: toml::Table =
                 toml::from_str(&fs::read_to_string(plan).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
+            if let Some(proof) = doc.get("proof") {
+                v["proof"] = json!(proof);
+            }
+            if let Some(replay) = doc.get("replay") {
+                v["replay"] = json!(replay);
+            }
             json!(
                 doc.get("checks")
                     .cloned()
@@ -281,12 +287,43 @@ pub(crate) fn show(
             );
         }
     }
+    if let Some(profiles) = v["proof"].as_object() {
+        println!("Behavior checks  |  stst preserve, stst prove, stst challenge");
+        for (id, p) in profiles {
+            println!(
+                "  {id} [{}]  {}  |  sources: {}  tests: {}",
+                text(&p["runner"]),
+                p["cwd"].as_str().unwrap_or("."),
+                list(&p["sources"]),
+                list(&p["tests"])
+            );
+        }
+    }
+    if let Some(rows) = v["replay"].as_object() {
+        println!("Recorded events  |  stst replay");
+        for (id, row) in rows {
+            let budget = if row.get("performance").is_some() {
+                "  |  --measure available"
+            } else {
+                ""
+            };
+            println!(
+                "  {id}  {}  |  proof: {}{budget}",
+                text(&row["fixture"]),
+                text(&row["proof"])
+            );
+        }
+    }
     if let Some(rows) = v["checks"].as_object() {
         println!("Verification  |  stst verify");
         if rows.is_empty() {
             println!("  No external commands configured. Built-in JS/TS rules still apply.");
         }
         for (id, row) in rows {
+            if let Some(suite) = row["suite"].as_str() {
+                println!("  {id} [required]  bundled test suite {suite}");
+                continue;
+            }
             let command = row
                 .get("command")
                 .unwrap_or(row)
@@ -303,6 +340,16 @@ pub(crate) fn show(
                 _ => "required",
             };
             println!("  {id} [{level}]  {command}");
+            if level == "required"
+                && !list(&row["proof_sources"]).is_empty()
+                && !list(&row["proof_tests"]).is_empty()
+            {
+                println!(
+                    "    stst preserve {id} / stst prove {id}  |  sources: {}  tests: {}",
+                    list(&row["proof_sources"]),
+                    list(&row["proof_tests"])
+                );
+            }
         }
     }
     Ok(())

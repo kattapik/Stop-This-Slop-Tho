@@ -26,6 +26,7 @@ impl Definition {
             argument_from: None,
             argument_symbols: vec![],
             properties: vec![],
+            max: None,
         }
     }
     pub(super) fn prepare(&mut self) -> Result<(), String> {
@@ -36,6 +37,12 @@ impl Definition {
             && (self.from.is_some() || self.symbol.is_some())
         {
             return Err(invalid());
+        }
+        if self.max.is_some() != (self.kind == Kind::MaxBranches) {
+            return Err(format!(
+                "{}: max is required for max-branches and rejected for other kinds",
+                self.id
+            ));
         }
         if self
             .target
@@ -150,6 +157,16 @@ impl Definition {
                 (
                     format!("Object includes {}.", self.properties.join(", ")),
                     "Check for an existing utility.".into(),
+                )
+            }
+            Kind::MaxBranches => {
+                if self.from.is_some() || self.symbol.is_some() || !self.pattern.is_empty() {
+                    return Err(invalid());
+                }
+                self.pattern = ".*".into();
+                (
+                    "This function makes too many decisions.".into(),
+                    "Split responsibilities into smaller functions.".into(),
                 )
             }
             Kind::Comment => {

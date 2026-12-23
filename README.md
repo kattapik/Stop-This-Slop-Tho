@@ -53,7 +53,28 @@ Run `stst context --checks` to see configured commands. Only the utility
 section needs to scan source files.
 
 `stst verify` runs the [project checks](docs/verification.md#run-a-plan).
-It prints up to five issues with fixes. Use `--json` for every finding.
+It prints up to five issues with fixes and separates passed checks from
+warnings, incomplete checks and work outside the requested scope.
+Use `--json` for every finding.
+
+**Which files actually fix the bug?** Run [`stst challenge`](docs/proof.md#challenge-a-multi-file-fix)
+to see which new tests break when STST rolls back each changed source file
+in a temporary copy. In the [payment retry example](benches/challenge.cjs),
+the test catches duplicate database writes even when the balance is right.
+It also shows that the test cannot explain a receipt formatting edit.
+
+`stst init` recognizes separate Node, Python and Cargo test suites.
+Use `stst init --proof --dry-run` to preview additions to an existing plan.
+After reviewing and committing the setup, run [`stst prove`](docs/proof.md)
+to check the original behavior and reproduce the bug on the base.
+For a recurring review finding, [try a rule on two examples](docs/agent-workflow.md#turn-a-repeated-review-comment-into-a-rule)
+and see which files it would flag before changing the team policy.
+
+If a shared TypeScript field changes, run `stst verify --staged --impact`
+to see [possible callers and their checks](docs/verification.md#trace-consumers).
+This reads the Git index and runs no project commands. Use
+`stst verify --quick --impact` to run affected checks in the working tree.
+
 STST parses JS/TS, Rust, Python and Go locally. Run
 `stst init --dry-run --json` to inspect the detected languages and checks.
 For other languages, [register a command](docs/verification.md#language-support)
@@ -201,6 +222,15 @@ not load ESLint plugins. Both `lint` and `check --staged` accept `--config` and
 | Check staged types and reuse previous work | `stst typecheck --staged` | A compiler and the [Git index](docs/typescript.md#persistent-staged-cache) |
 | Keep existing violations from growing | `stst baseline --staged` | [Per-package limits](docs/typescript.md#ratchet-existing-violations) in the staged `stst.toml` |
 | Find removed tests, new suppressions, and changed contracts | `stst integrity --staged --base HEAD` | A [base commit](docs/integrity.md) to compare against |
+| Run the original tests on the changed code | `stst preserve shipping` | A [committed test plan](docs/proof.md#configure-a-check) |
+| Show that a new test reproduces a bug and the fix resolves it | `stst prove shipping --base HEAD` | A [named regression case](docs/proof.md#read-the-results) |
+| Find changed files that lack a regression case | `stst challenge --staged` | A [trusted proof runner](docs/proof.md#configure-a-check) and a staged fix |
+| Find the first recorded event that goes wrong | `stst replay retry` | A [recording and runner](docs/replay.md#configure-a-recording) |
+| Reject code that is slow, large or skips work | `stst replay load --measure` | [Latency and memory limits](docs/replay.md#add-latency-and-memory-limits) |
+| Let a coding CLI propose a fix and get a checked patch | `stst repair shipping -- PROGRAM` | A [failing new case](docs/agent-workflow.md#let-a-program-propose-the-fix) |
+| Cap branchy functions per package | `stst verify` | A [`max-branches` rule](docs/custom-rules.md#cap-branches-per-function) |
+| Try a review rule before adopting it | `stst rule impact draft.toml` | A [tested rule draft](docs/agent-workflow.md#turn-a-repeated-review-comment-into-a-rule) |
+| Trace a change to untouched callers | `stst verify --staged --impact` | A [workspace graph or direct TypeScript references](docs/verification.md#trace-consumers) |
 | Run checks for a change and its consumers | `stst verify --changed packages/api/src/a.ts` | A [local plan](docs/verification.md) with package inputs |
 | See whether tests catch a boundary bug | `stst mutate shipping --base HEAD` | A [mutation check](docs/mutation.md) named `shipping` |
 

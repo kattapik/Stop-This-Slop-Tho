@@ -2,14 +2,24 @@ mod baseline;
 mod ci;
 mod execution;
 mod graph;
+mod impact;
 mod init;
 mod mutation;
+mod performance;
+mod profile;
 mod project;
+mod proof;
+mod proof_files;
 mod ratchet;
+mod references;
+mod repair;
+mod replay;
+mod rule;
 mod session;
 mod setup;
 mod snapshot;
 mod staged_cache;
+mod suite;
 mod typecheck;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -31,12 +41,18 @@ struct Plan {
     #[serde(default)]
     contract_checks: Vec<String>,
     jobs: Option<usize>,
+    #[serde(default, deserialize_with = "profile::read")]
+    proof: BTreeMap<String, Check>,
+    #[serde(default)]
+    replay: BTreeMap<String, replay::Replay>,
     checks: BTreeMap<String, Check>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
+    #[serde(skip)]
+    bundled: Option<profile::Runner>,
     command: Vec<String>,
     inputs: Vec<PathBuf>,
     cwd: Option<PathBuf>,
@@ -49,6 +65,10 @@ struct Check {
     adapter: Option<Vec<String>>,
     #[serde(default)]
     mutate: Vec<PathBuf>,
+    #[serde(default)]
+    proof_sources: Vec<PathBuf>,
+    #[serde(default)]
+    proof_tests: Vec<PathBuf>,
 }
 
 #[derive(Default, PartialEq, Deserialize, Serialize, Clone, Copy)]
@@ -93,6 +113,11 @@ fn valid(p: &Path) -> bool {
 }
 fn parse_plan(text: &str) -> Result<Plan> {
     let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    if (table.contains_key("proof") || table.contains_key("replay"))
+        && !table.contains_key("checks")
+    {
+        table.insert("checks".into(), toml::Value::Table(toml::Table::new()));
+    }
     for key in [
         "policy",
         "suppressions",
@@ -120,8 +145,18 @@ fn parse_plan(text: &str) -> Result<Plan> {
             return Err(format!("unknown defaults key {key}"));
         }
     }
+    let mut suites = std::collections::BTreeSet::new();
     if let Some(checks) = table.get_mut("checks").and_then(toml::Value::as_table_mut) {
         for (id, row) in checks.iter_mut() {
+            if let Some(suite) = row.get("suite") {
+                if row.as_table().is_none_or(|t| t.len() != 1) || suite.as_str() != Some(id) {
+                    return Err(format!(
+                        "{id}: use only suite = \"{id}\" to select the matching proof runner"
+                    ));
+                }
+                suites.insert(id.to_owned());
+                continue;
+            }
             if row.is_array() {
                 let mut fields = toml::Table::new();
                 fields.insert("command".into(), row.clone());
@@ -134,8 +169,28 @@ fn parse_plan(text: &str) -> Result<Plan> {
                 fields.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
+        checks.retain(|id, _| !suites.contains(id));
     }
-    table.try_into().map_err(|e: toml::de::Error| e.to_string())
+    let mut plan: Plan = table
+        .try_into()
+        .map_err(|e: toml::de::Error| e.to_string())?;
+    for id in suites {
+        let mut check = plan
+            .proof
+            .get(&id)
+            .ok_or_else(|| format!("missing proof.{id}"))?
+            .clone();
+        if !matches!(
+            check.bundled,
+            Some(profile::Runner::Node | profile::Runner::Pytest | profile::Runner::Unittest)
+        ) {
+            return Err(format!("{id}: use an explicit command for this runner"));
+        }
+        check.proof_sources.clear();
+        check.proof_tests.clear();
+        plan.checks.insert(id, check);
+    }
+    Ok(plan)
 }
 fn load(path: &str) -> Result<(String, Plan)> {
     let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -145,10 +200,22 @@ fn load(path: &str) -> Result<(String, Plan)> {
 }
 
 fn validate(plan: &Plan) -> Result<()> {
+    validate_checks(plan)?;
+    if let Some(ci) = &plan.ci {
+        ci.validate(&plan.checks)?;
+    }
+    Ok(())
+}
+
+fn validate_checks(plan: &Plan) -> Result<()> {
     if !(1..=64).contains(&plan.jobs.unwrap_or(1)) {
         return Err("jobs must be 1..64".into());
     }
     for (id, c) in &plan.checks {
+        proof::validate(c).map_err(|e| format!("{id}: {e}"))?;
+        if !c.proof_tests.is_empty() && plan.proof.contains_key(id) {
+            return Err(format!("duplicate proof check {id}"));
+        }
         let invalid = |a: &Vec<String>| a.first().is_none_or(|v| v.trim().is_empty());
         if id.trim().is_empty()
             || invalid(&c.command)
@@ -181,13 +248,22 @@ fn validate(plan: &Plan) -> Result<()> {
             ));
         }
     }
-    if let Some(ci) = &plan.ci {
-        ci.validate(&plan.checks)?;
-    }
-    Ok(())
+    replay::validate(plan)
 }
 
 fn run(args: &[String]) -> Result<(u8, Value)> {
+    if matches!(args[0].as_str(), "preserve" | "prove" | "challenge") {
+        return proof::run(args);
+    }
+    if args[0] == "replay" {
+        return replay::run(args);
+    }
+    if args[0] == "repair" {
+        return repair::run(args);
+    }
+    if args[0] == "rule" {
+        return rule::run(&args[1..]);
+    }
     if args[0] == "setup" {
         return setup::run(&args[1..]);
     }
@@ -205,6 +281,7 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
     }
     let mut staged = false;
     let mut quick = false;
+    let mut impact = false;
     let mut iter = args[1..].iter();
     let session = if args[0] == "session" {
         Some(iter.next().ok_or("missing check name")?)
@@ -219,6 +296,7 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
             "--json" => (),
             "--staged" if !staged && session.is_none() => staged = true,
             "--quick" if !quick && session.is_none() => quick = true,
+            "--impact" if !impact && session.is_none() => impact = true,
             "--base" if base.is_none() && session.is_none() && config.is_none() => {
                 base = Some(iter.next().ok_or("missing base commit")?.as_str());
             }
@@ -245,7 +323,7 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
         base = Some("HEAD");
     }
     let mut contracts = vec![];
-    let changes;
+    let mut changes = vec![];
     let trusted = if let Some(base) = base {
         let mut diff = crate::git::changes(Path::new("."), base, staged)?;
         let commit = diff.commit;
@@ -282,13 +360,36 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
             } else {
                 (2, "incomplete")
             };
-            return Ok((
-                code,
-                json!({
-                    "version":1,"status":status,"phase":"integrity","base":base,
-                    "findings":report.findings,"errors":report.errors,"checks":{},
-                    "next":"Repair the findings in this task, then repeat the same command."
-                }),
+            let mut integrity = json!({"base":commit,"status":status});
+            if !contracts.is_empty() {
+                integrity["changes"] = json!(contracts);
+            }
+            let evidence = impact.then(|| {
+                impact::Request {
+                    staged,
+                    changes: Some(&changes),
+                    focus: &changed,
+                }
+                .pending(
+                    if contracts.is_empty() {
+                        &report.findings
+                    } else {
+                        &contracts
+                    },
+                    "integrity_blocked",
+                )
+            });
+            return Ok(impact::attach(
+                (
+                    code,
+                    json!({
+                        "version":1,"status":status,"phase":"integrity","base":base,
+                        "integrity":integrity,
+                        "findings":report.findings,"errors":report.errors,"checks":{},
+                        "next":"Repair the findings in this task, then repeat the same command."
+                    }),
+                ),
+                evidence,
             ));
         }
         Some(commit)
@@ -296,6 +397,11 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
         None
     };
     let path = config.unwrap_or("stst.toml");
+    let request = impact.then_some(impact::Request {
+        staged,
+        changes: trusted.as_ref().map(|_| changes.as_slice()),
+        focus: &changed,
+    });
     let mut native = None;
     if session.is_none() && config.is_none() {
         let (code, mut result, checks) = project::native(staged)?;
@@ -307,9 +413,22 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
                 return Err("missing trusted checks in stst.toml".into());
             }
             if !contracts.is_empty() {
-                result["integrity"] = json!({"status":"unverified","changes":contracts});
+                result["integrity"] =
+                    json!({"base":trusted,"status":"unverified","changes":contracts});
             }
-            return Ok((code, result));
+            let evidence = request.map(|r| {
+                r.pending(
+                    &contracts,
+                    if staged {
+                        "index_only"
+                    } else if checks {
+                        "source_incomplete"
+                    } else {
+                        "sources_only"
+                    },
+                )
+            });
+            return Ok(impact::attach((code, result), evidence));
         }
         native = Some((code, result));
     }
@@ -322,8 +441,22 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
     if let Some(id) = session {
         return session::serve(path, &text, id, plan.checks.get(id).ok_or("unknown check")?);
     }
-    let graph = graph::expand(&mut plan)?;
+    let graph = graph::Graph::new(Some(&plan), &graph::Workspace::default())?;
+    let mut evidence =
+        request.map(|r| r.analyze(&graph, Some(&plan), &contracts, &[], "full_plan"));
+    graph.expand(&mut plan)?;
     let full = !contracts.is_empty() || needs_full_run(&plan, &changed);
+    if let Some(Ok(row)) = &mut evidence {
+        row["selection"] = json!(if !contracts.is_empty() {
+            "contract_checks"
+        } else if !full {
+            "matched_inputs"
+        } else if !changed.is_empty() {
+            "unknown_input"
+        } else {
+            "full_plan"
+        });
+    }
     let (mut code, mut result) = evaluate(plan, path, &text, &changed, full)?;
     if let Some((native_code, mut v)) = native {
         code = code.max(native_code);
@@ -342,14 +475,14 @@ fn run(args: &[String]) -> Result<(u8, Value)> {
             }
         }
     }
-    result["dependencies"] = json!(graph);
+    result["dependencies"] = json!(graph.edges);
     if let Some(base) = trusted {
         result["integrity"] = json!({"base":base,"status":"clear"});
         if !contracts.is_empty() {
             result["integrity"] = json!({"base":base,"status":if code==0 {"verified_by_plan"}else{"unverified"},"changes":contracts});
         }
     }
-    Ok((code, result))
+    Ok(impact::attach((code, result), evidence))
 }
 
 fn owns(c: &Check, p: &Path) -> bool {
@@ -439,8 +572,27 @@ fn evaluate(
 }
 
 pub(super) fn cli(args: &[String]) -> ExitCode {
-    let (code, v) =
+    let (code, mut v) =
         run(args).unwrap_or_else(|e| (2, json!({"version":1,"status":"incomplete","reason":e})));
+    if matches!(
+        args[0].as_str(),
+        "preserve" | "prove" | "challenge" | "replay"
+    ) && v.get("action").is_none()
+    {
+        v["action"] = json!(args[0]);
+        if args[0] == "replay" {
+            v["rule"] = json!("replay/incomplete");
+        } else {
+            v["trials"] = json!({});
+            v["rule"] = json!("proof/incomplete");
+        }
+        v["next"] = json!(
+            "Check the base revision and run stst context --checks to inspect the local plan."
+        );
+    }
+    if args[0] == "verify" {
+        project::summarize(&mut v, args.iter().any(|arg| arg == "--staged"));
+    }
     if !v.is_null() {
         if args
             .iter()
@@ -449,11 +601,28 @@ pub(super) fn cli(args: &[String]) -> ExitCode {
             || args[0] == "session"
         {
             println!("{v}")
+        } else if matches!(args[0].as_str(), "preserve" | "prove" | "challenge") {
+            proof::print(&v);
+        } else if args[0] == "replay" {
+            replay::print(&v);
+        } else if args[0] == "repair" {
+            repair::print(&v);
+        } else if args[0] == "rule" {
+            rule::print(&v);
         } else if args[0] == "verify" {
             project::brief(&v);
+            impact::print(&v);
         } else if args[0] == "setup" {
             setup::print(&v);
         } else if args[0] == "init" {
+            for row in v["runners"].as_array().into_iter().flatten() {
+                let id = row["id"].as_str().unwrap_or_default();
+                if row["status"] == "configured" {
+                    eprintln!("  Proof {id}  |  after committing the plan, run stst preserve {id}");
+                } else if let Some(reason) = row["reason"].as_str() {
+                    eprintln!("  Proof {id} unavailable  |  {reason}");
+                }
+            }
             if let Some(labels) = v["detected"].as_object() {
                 for (name, summary) in labels {
                     let enabled = v["selected"].as_array().unwrap().iter().any(|s| s == name);

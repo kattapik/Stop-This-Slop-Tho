@@ -52,6 +52,41 @@ all inputs. An exclude wins over an include. Paths are relative to the
 working directory for inputs beneath it and relative to the Git root for
 staged checks. Run from the repository root for consistent scopes.
 
+## Cap branches per function
+
+`max-branches` is an opt-in JS/TS rule. You choose the ID and the limit.
+
+```toml
+[[rule]]
+id = "maintainability/branches"
+kind = "max-branches"
+max = 10
+include = ["src/**/*.ts"]
+```
+
+A function fails when its count is above `max`. The finding gives the
+function's name, location and count. A function without a name is reported
+as `anonymous function`. `max` must be a whole number, zero or higher. No
+other kind accepts it, and this kind takes no `pattern`, `from` or `symbol`.
+
+Each `if`, loop, `catch`, `case` and `?:` adds one. `default` adds nothing.
+`&&`, `||`, `??` and `?.` are not counted. A nested function has its own
+count, and code outside any function is not counted.
+
+To keep existing functions while blocking new ones, set a per-package limit
+in `stst.toml`. The ratchet counts functions over `max`, not branches. A
+function that is already over the limit can grow without raising the count.
+
+```toml
+[ratchet."packages/payments"]
+"maintainability/branches" = 1
+```
+
+Python, Go and Rust sources are out of scope. If the rule applies to one of
+those files, the check is incomplete. Set `include` to JS/TS paths in a
+mixed repository. To draft the rule, run `stst rule preview
+maintainability/branches --for src/orders/list.ts --kind max-branches --max 10`.
+
 ## Share a native rule with the CLI
 
 [examples/native.rs](../examples/native.rs) is a complete CLI with one extra

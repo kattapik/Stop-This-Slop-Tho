@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-fn collect(p: &Path, files: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
+pub(super) fn collect(p: &Path, files: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
     let meta = p.symlink_metadata()?;
     if meta.is_file() {
         files.insert(p.to_owned());
