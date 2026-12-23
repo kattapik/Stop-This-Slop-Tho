@@ -14,6 +14,45 @@ fn write(root: &Path, path: &str, source: &str) {
 }
 
 #[test]
+fn utility_lookup_works_when_the_git_cache_cannot_be_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    let cache = ".git/stst-context";
+    write(root, cache, "keep");
+    write(root, "src/page.ts", "export function paginate() {}");
+
+    let context = ["context", "--utility", "paginate", "--for", "src/list.ts"];
+    let found = cli(root, &context, 0);
+    assert_eq!(found["utility"][0]["route"]["from"], "./page");
+    assert_eq!(found["index"]["reused"], 0);
+    assert!(!root.join(".stst-cache").exists());
+    assert_eq!(fs::read_to_string(root.join(cache)).unwrap(), "keep");
+
+    cli(root, &["lint", "src", "--cache", cache], 2);
+    write(root, "src/page.ts", "const = ;");
+    let invalid = cli(root, &context, 2);
+    assert!(invalid["errors"][0].as_str().unwrap().contains("page.ts"));
+}
+
+#[test]
+fn rule_discovery_survives_a_failed_cache_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    let blocked = root.join(".git/stst-context/stst-index-v1.json");
+    fs::create_dir_all(&blocked).unwrap();
+    write(root, "src/page.ts", "export function paginate() {}");
+    let args = ["rule", "discover", "paginate", "--for", "src/list.ts"];
+    let found = cli(root, &args, 0);
+    assert_eq!(found["utility"][0]["route"]["from"], "./page");
+    assert!(blocked.is_dir());
+    cli(root, &["lint", "src", "--cache", ".git/stst-context"], 2);
+    write(root, "src/page.ts", "export {}");
+    assert_eq!(cli(root, &args, 0)["utility"], json!([]));
+}
+
+#[test]
 fn a_new_caller_sees_the_public_name_and_loses_it_when_the_barrel_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

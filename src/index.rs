@@ -144,6 +144,17 @@ pub(crate) fn check(
 pub(crate) mod discovery;
 mod symbols;
 type Rows = Vec<Result<Vec<Finding>, String>>;
+
+fn save_index(file: &Path, index: &Index) -> Result<(), String> {
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap()).map_err(io)?;
+    let bytes = serde_json::to_vec(index).map_err(|e| e.to_string())?;
+    tmp.write_all(blake3::hash(&bytes).as_bytes()).map_err(io)?;
+    tmp.write_all(&bytes).map_err(io)?;
+    tmp.persist(file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn build(
     paths: BTreeSet<String>,
     policy: &Policy,
@@ -152,8 +163,16 @@ fn build(
     context: bool,
 ) -> Result<(Index, Rows, usize), String> {
     let mut salt = blake3::Hasher::new();
+    // Lookup caches are opportunistic. An explicit lint --cache must still work.
+    let cache = match cache {
+        Some(dir) => match fs::create_dir_all(dir) {
+            Ok(()) => Some(dir),
+            Err(_) if context => None,
+            Err(e) => return Err(io(e)),
+        },
+        None => None,
+    };
     let file = if let Some(dir) = cache {
-        fs::create_dir_all(dir).map_err(io)?;
         let binary = fs::read(std::env::current_exe().map_err(io)?).map_err(io)?;
         salt.update(&[context as u8]);
         salt.update(blake3::hash(&binary).as_bytes());
@@ -205,12 +224,10 @@ fn build(
     if let Some(file) = file
         && (hits != index.len() || old.len() != hits)
     {
-        use std::io::Write;
-        let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap()).map_err(io)?;
-        let bytes = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
-        tmp.write_all(blake3::hash(&bytes).as_bytes()).map_err(io)?;
-        tmp.write_all(&bytes).map_err(io)?;
-        tmp.persist(file).map_err(|e| e.to_string())?;
+        let saved = save_index(&file, &index);
+        if !context {
+            saved?;
+        }
     }
     Ok((index, results, hits))
 }

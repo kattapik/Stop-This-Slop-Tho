@@ -360,10 +360,12 @@ and writes disqualify a candidate. `[reuse]` marks a candidate imported
 by at least two production files. The JSON fields are `pure_candidate` and
 `recommended`. These are suggestions, not team policy.
 
-STST reads source contents to invalidate changed entries. It caches
-the index under `.git/stst-context` or `.stst-cache` when there is no
-Git directory. Verification reads fresh sources. To repeat the scale
-test from this repository, run the following command.
+STST reads source contents to invalidate changed entries. Utility lookup
+caches the index in `.git/stst-context`, or in `.stst-cache` when there is
+no Git directory. If the cache cannot be written, lookup uses the in-memory
+index for that run. An explicit `lint --cache` still reports write failures.
+Verification reads fresh sources. To repeat the scale test, run these
+commands from this repository.
 
 ```sh
 cargo test --locked --test workflow five_thousand_consumers -- --ignored
