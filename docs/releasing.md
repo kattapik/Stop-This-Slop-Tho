@@ -10,7 +10,7 @@ needed only for the npm wrapper. The Homebrew formula supports macOS.
 1. Create the public GitHub repository `kattapik/homebrew-tap`. Add a dedicated
    SSH deploy key with write access to the tap and save its private key as the
    `HOMEBREW_TAP_SSH_KEY` Actions secret in this repository.
-2. Ensure the npm account can publish public packages under `@kattapik`.
+2. Ensure the npm account can publish public packages under `@yoklnwza555123`.
    npm requires a package to exist before configuring Trusted Publishing; see
    the bootstrap instructions below for the first release.
 3. Enable GitHub Actions and permit the workflow to create releases. Protect
@@ -52,7 +52,7 @@ npm publish --access public
 
 This publishes the actual first version and may require npm's interactive 2FA.
 Then configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
-for `@kattapik/stst`, GitHub owner `kattapik`, repository
+for `@yoklnwza555123/stst`, GitHub owner `kattapik`, repository
 `Stop-This-Slop-Tho`, and workflow `release.yml`, allowing `npm publish`.
 The workflow must already exist in the repository. Configure this shortly before
 the next release: npm expires an unvalidated configuration after two days.

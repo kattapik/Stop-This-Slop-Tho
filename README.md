@@ -98,7 +98,7 @@ Linux x64 and ARM64 (glibc). The npm package requires Node.js 18 or newer.
 These commands become available after the first release is published.
 
 ```sh
-npm install --global @kattapik/stst
+npm install --global @yoklnwza555123/stst
 stst --help
 ```
 
@@ -117,7 +117,7 @@ downloaded archive and checksum file (macOS users can use `shasum -a 256` to
 calculate the archive hash). On Windows, use `Get-FileHash <archive> -Algorithm SHA256`
 in PowerShell and compare the result with the checksum file.
 
-Remove an installation with `npm uninstall --global @kattapik/stst` or
+Remove an installation with `npm uninstall --global @yoklnwza555123/stst` or
 `brew uninstall stst`, as appropriate. See the [release guide](docs/releasing.md)
 for maintainer setup and publishing.
 

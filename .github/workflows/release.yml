@@ -135,15 +135,20 @@ jobs:
       - name: Verify packaged CLI
         working-directory: npm
         run: |
-          npm pack
+          archive=$(npm pack --silent)
           mkdir -p /tmp/stst-smoke
-          npm install --prefix /tmp/stst-smoke ./kattapik-stst-*.tgz
+          npm install --prefix /tmp/stst-smoke "./$archive"
           /tmp/stst-smoke/node_modules/.bin/stst --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: npm/*.tgz
+          if-no-files-found: error
       - name: Publish npm package
         working-directory: npm
         run: |
           version=$(node -p "require('./package.json').version")
-          if npm view "@kattapik/stst@$version" version >/dev/null 2>&1; then
+          if npm view "@yoklnwza555123/stst@$version" version >/dev/null 2>&1; then
             echo "npm version $version already exists"
           else
             npm publish --access public

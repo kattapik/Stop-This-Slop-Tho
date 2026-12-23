@@ -1,6 +1,6 @@
 {
-  "name": "@kattapik/stst",
-  "version": "0.1.0",
+  "name": "@yoklnwza555123/stst",
+  "version": "0.1.1",
   "description": "STST command-line tool",
   "repository": { "type": "git", "url": "https://github.com/kattapik/Stop-This-Slop-Tho.git" },
   "bin": { "stst": "bin/stst.js" },
